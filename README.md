@@ -10,6 +10,8 @@ Cryptographic inventory (CBOM) of a network, focused on post-quantum readiness.
 - Detects the X25519MLKEM768 hybrid post-quantum key exchange.
 - Rates every finding as CRITICAL, HIGH, MEDIUM, LOW or OK, with a recommendation.
 - Generates a CycloneDX 1.6 CBOM and a self-contained HTML dashboard that works offline.
+- Tracks certificate expiry: valid, to renew, urgent, expired, not yet valid. Thresholds adapt to short-lived certificates.
+- Exports certificate alerts to `alertes.json`, and lists unreachable services as not verified.
 
 ## Usage
 Recommended: Debian 13 (OpenSSL 3.5+, OpenSSH 10).

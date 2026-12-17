@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CryptoCarto - version 1.3
+CryptoCarto - version 1.4
 Inventaire cryptographique (CBOM) d'un réseau, orienté post-quantique.
 
 Auteur : Kami
@@ -26,6 +26,13 @@ GROUPES_PQ = ("X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKE
 KEX_SSH_PQ = ("mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com")
 
 DELAI = 10  # secondes avant d'abandonner une connexion
+
+VERSION = "1.4"
+
+# Seuils d'alerte des certificats. On prend le plus petit des deux : un nombre de jours fixe,
+# ou une part de la durée de vie. Un certificat de 47 jours n'est donc pas en alerte trop tôt.
+ALERTE_JOURS, ALERTE_PART = 30, 1 / 3     # « À renouveler »
+URGENT_JOURS, URGENT_PART = 7, 1 / 10     # « Urgent »
 
 
 # ----------------------------------------------------------------------
@@ -86,27 +93,58 @@ def chercher(motif, texte):
     return m.group(1).strip() if m else None
 
 
+def lire_date(texte):
+    """Transforme une date OpenSSL (ex. : Jan 17 18:27:07 2028 GMT) en date Python, en UTC."""
+    try:
+        return datetime.datetime.strptime(texte or "", "%b %d %H:%M:%S %Y %Z").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return None
+
+
+def date_fr(iso):
+    """2028-01-17T18:27:07+00:00 devient 17/01/2028."""
+    return datetime.datetime.fromisoformat(iso).strftime("%d/%m/%Y") if iso else "inconnue"
+
+
+def dans_jours(jours):
+    return "dans moins de 24 heures" if jours < 1 else f"dans {jours} jour{'s' if jours > 1 else ''}"
+
+
+def etat_certificat(debut, fin, maintenant):
+    """Renvoie l'état du certificat selon le temps qu'il lui reste."""
+    un_jour = 86400
+    reste = (fin - maintenant).total_seconds() / un_jour
+    if reste < 0:
+        return "EXPIRÉ"
+    if debut and maintenant < debut:
+        return "PAS ENCORE VALIDE"
+    duree = (fin - debut).total_seconds() / un_jour if debut else 365
+    if reste < min(URGENT_JOURS, duree * URGENT_PART):
+        return "URGENT"
+    if reste < min(ALERTE_JOURS, duree * ALERTE_PART):
+        return "À RENOUVELER"
+    return "VALIDE"
+
+
 def analyser_certificat(hote, port):
     """Récupère le certificat du serveur et le décode avec OpenSSL."""
     try:
         pem = ssl.get_server_certificate((hote, port), timeout=DELAI)
     except Exception as e:
         return {"erreur": str(e)}
-    texte = lancer(["openssl", "x509", "-noout", "-text", "-subject", "-issuer", "-enddate"], pem)
-    fin = chercher(r"^notAfter=(.+)$", texte)
-    jours = None
-    if fin:
-        try:
-            date_fin = datetime.datetime.strptime(fin, "%b %d %H:%M:%S %Y %Z")
-            maintenant = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
-            jours = (date_fin - maintenant).days
-        except ValueError:
-            pass
+    texte = lancer(["openssl", "x509", "-noout", "-text", "-subject", "-issuer", "-startdate", "-enddate"], pem)
+    debut = lire_date(chercher(r"^notBefore=(.+)$", texte))
+    fin = lire_date(chercher(r"^notAfter=(.+)$", texte))
+    if not fin:
+        return {"erreur": "date de fin du certificat illisible"}
+    maintenant = datetime.datetime.now(datetime.timezone.utc)
     return {
         "sujet": chercher(r"^subject=(.+)$", texte),
         "emetteur": chercher(r"^issuer=(.+)$", texte),
-        "expiration": fin,
-        "jours_restants": jours,
+        "debut": debut.isoformat() if debut else None,
+        "expiration": fin.isoformat(),
+        "jours_restants": int((fin - maintenant).total_seconds() / 86400),
+        "etat": etat_certificat(debut, fin, maintenant),
         "algo_cle": chercher(r"Public Key Algorithm:\s*(.+)$", texte),
         "taille_cle": chercher(r"Public-Key:\s*\((\d+) bit\)", texte),
         "algo_signature": chercher(r"Signature Algorithm:\s*(.+)$", texte),
@@ -170,11 +208,18 @@ def analyser_tls(hote, port):
             resultat["constats"].append(("FAIBLE", "Certificat " + (cert.get("algo_cle") or "?") +
                                          " : vulnérable au quantique à terme. Prévoir la migration vers ML-DSA "
                                          "quand l'écosystème le permettra (crypto-agilité)."))
-        jours = cert.get("jours_restants")
-        if jours is not None and jours < 0:
-            resultat["constats"].append(("CRITIQUE", "Certificat expiré."))
-        elif jours is not None and jours < 30:
-            resultat["constats"].append(("MOYEN", f"Certificat qui expire dans {jours} jours."))
+        jours, etat = cert["jours_restants"], cert["etat"]
+        if etat == "EXPIRÉ":
+            resultat["constats"].append(("CRITIQUE", f"Certificat expiré depuis le {date_fr(cert['expiration'])}."))
+        elif etat == "PAS ENCORE VALIDE":
+            resultat["constats"].append(("ÉLEVÉ", f"Certificat pas encore valide : il commence le {date_fr(cert['debut'])}."))
+        elif etat == "URGENT":
+            resultat["constats"].append(("ÉLEVÉ", f"Certificat à renouveler en urgence : il expire {dans_jours(jours)}."))
+        elif etat == "À RENOUVELER":
+            resultat["constats"].append(("MOYEN", f"Certificat à renouveler : il expire {dans_jours(jours)}."))
+    else:
+        resultat["constats"].append(("MOYEN", "Certificat non lu : sa date de fin n'est pas surveillée (" +
+                                     cert["erreur"] + ")."))
     return resultat
 
 
@@ -299,6 +344,7 @@ def produire_cbom(resultats):
                         "certificateProperties": {
                             "subjectName": cert.get("sujet") or "",
                             "issuerName": cert.get("emetteur") or "",
+                            "notValidBefore": cert.get("debut") or "",
                             "notValidAfter": cert.get("expiration") or "",
                             "certificateFormat": "X.509",
                         },
@@ -330,10 +376,56 @@ def produire_cbom(resultats):
         "version": 1,
         "metadata": {
             "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-            "tools": {"components": [{"type": "application", "name": "CryptoCarto", "version": "1.3"}]},
+            "tools": {"components": [{"type": "application", "name": "CryptoCarto", "version": VERSION}]},
         },
         "components": composants,
     }
+
+
+# ----------------------------------------------------------------------
+# Échéances des certificats
+# ----------------------------------------------------------------------
+COULEURS_ETAT = {"EXPIRÉ": "#9b1c1c", "URGENT": "#b4531a", "PAS ENCORE VALIDE": "#b4531a",
+                 "À RENOUVELER": "#8a6d12", "VALIDE": "#2f6f4f"}
+
+
+def certificats_tries(resultats):
+    """Tous les certificats lus, celui qui expire en premier en haut."""
+    lus = [r for r in resultats if r.get("certificat") and "erreur" not in r["certificat"]]
+    return sorted(lus, key=lambda r: r["certificat"]["expiration"])
+
+
+def produire_alertes(resultats):
+    """Liste courte des certificats à traiter, prête à être envoyée par un outil comme n8n."""
+    alertes = []
+    for r in certificats_tries(resultats):
+        c = r["certificat"]
+        if c["etat"] != "VALIDE":
+            alertes.append({"service": f"{r['hote']}:{r['port']}", "etat": c["etat"], "sujet": c["sujet"],
+                            "expire_le": c["expiration"], "jours_restants": c["jours_restants"]})
+    non_lus = [{"service": f"{r['hote']}:{r['port']}", "raison": r.get("erreur") or r["certificat"]["erreur"]}
+               for r in resultats if r["type"] == "tls" and ("erreur" in r or "erreur" in r.get("certificat", {}))]
+    return {"date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "nombre_alertes": len(alertes), "alertes": alertes, "non_verifies": non_lus}
+
+
+def section_echeances(resultats):
+    e, lignes = html.escape, []
+    for r in certificats_tries(resultats):
+        c = r["certificat"]
+        j = c["jours_restants"]
+        reste = "expiré" if c["etat"] == "EXPIRÉ" else "moins de 24 h" if j < 1 else f"{j} j"
+        lignes.append(f'<tr><td><strong>{e(r["hote"])}:{r["port"]}</strong><br><span class="aide">{e(c["sujet"] or "")}</span></td>'
+                      f'<td>{e(c["emetteur"] or "")}</td><td>{date_fr(c["expiration"])}</td><td><strong>{reste}</strong></td>'
+                      f'<td><span class="niv" style="background:{COULEURS_ETAT[c["etat"]]}">{c["etat"]}</span></td></tr>')
+    non_lus = produire_alertes(resultats)["non_verifies"]
+    for n in non_lus:
+        lignes.append(f'<tr><td><strong>{e(n["service"])}</strong></td><td colspan="3">{e(n["raison"])}</td>'
+                      f'<td><span class="niv" style="background:#4a5568">NON VÉRIFIÉ</span></td></tr>')
+    if not lignes:
+        return '<p class="aide">Aucun service TLS dans cette analyse.</p>'
+    return ('<div class="defile"><table class="echeances"><thead><tr><th>Service</th><th>Émetteur</th><th>Expire le</th>'
+            f'<th>Reste</th><th>État</th></tr></thead><tbody>{"".join(lignes)}</tbody></table></div>')
 
 
 # ----------------------------------------------------------------------
@@ -437,15 +529,14 @@ def tableau_de_bord(resultats, compteurs):
     pq = sum(1 for r in ok if est_post_quantique(r))
     faibles = sum(1 for r in ok if a_crypto_faible(r))
     obsoletes = sum(1 for r in ok if r.get("versions_obsoletes"))
-    expirent = sum(1 for r in ok if r["type"] == "tls" and r.get("certificat", {}).get("jours_restants") is not None
-                   and r["certificat"]["jours_restants"] < 30)
+    expirent = sum(1 for r in certificats_tries(ok) if r["certificat"]["etat"] != "VALIDE")
     kpis = "".join([
         tuile_kpi(n, "Services analysés", "#1f4e79", "serveur"),
         tuile_kpi(compteurs["CRITIQUE"], "Problèmes critiques", "#9b1c1c", "alerte"),
         tuile_kpi(f"{pq}/{n}", "Prêts post-quantique", "#2f6f4f", "atome"),
         tuile_kpi(faibles, "Crypto faible (SHA-1, clé courte)", "#b4531a", "cle"),
         tuile_kpi(obsoletes, "Versions TLS obsolètes", "#7a4b2a", "histoire"),
-        tuile_kpi(expirent, "Certificats < 30 jours", "#4a5568", "horloge"),
+        tuile_kpi(expirent, "Certificats à traiter", "#4a5568", "horloge"),
     ])
     total_constats = sum(compteurs.values())
     d1 = donut([(niv, compteurs[niv], COULEURS[niv]) for niv in NIVEAUX], str(total_constats), "constats")
@@ -508,7 +599,7 @@ def produire_rapport(resultats, chemin):
             details += [("Version", r.get("version_tls")), ("Suite", r.get("suite")),
                         ("Échange de clés", r.get("groupe")),
                         ("Certificat", f'{c.get("algo_cle")} {c.get("taille_cle") or ""} bits'),
-                        ("Signature", c.get("algo_signature")), ("Expiration", c.get("expiration")),
+                        ("Signature", c.get("algo_signature")), ("Expiration", f'{date_fr(c.get("expiration"))} ({c.get("etat", "non lu")})'),
                         ("Versions obsolètes", ", ".join(r.get("versions_obsoletes", [])) or "aucune")]
         else:
             tailles = r.get("tailles_cles", {})
@@ -565,6 +656,9 @@ ul.constats,ul.plan{{list-style:none;padding:0;margin:0}} ul.constats li,ul.plan
 .barre{{display:grid;grid-template-columns:200px 1fr 40px;align-items:center;gap:10px;margin:6px 0;font-size:.9em}}
 .barre-fond{{background:#eeeae0;border-radius:6px;height:14px;overflow:hidden}} .barre-plein{{display:block;height:100%;border-radius:6px}}
 .barre-val{{font-weight:700;text-align:right}}
+.defile{{overflow-x:auto}} .echeances{{width:100%;border-collapse:collapse;font-size:.92em}}
+.echeances th{{text-align:left;color:#4a5260;border-bottom:2px solid #ddd8cc;padding:8px 10px}}
+.echeances td{{border-bottom:1px solid #eeeae0;padding:8px 10px;vertical-align:top}}
 footer{{margin:32px 0 8px;font-size:.85em;color:#4a5260}}
 @media (max-width:900px){{.kpis,.widgets{{grid-template-columns:repeat(2,minmax(0,1fr))}}}}
 @media (max-width:720px){{.kpis,.widgets{{grid-template-columns:1fr}} .barre{{grid-template-columns:120px 1fr 34px}} .tuiles{{grid-template-columns:repeat(2,minmax(0,1fr))}} .cartes{{grid-template-columns:1fr}}}}
@@ -572,10 +666,13 @@ footer{{margin:32px 0 8px;font-size:.85em;color:#4a5260}}
 header{{-webkit-print-color-adjust:exact;print-color-adjust:exact}} .kpi,.pastille,.barre-plein,.niv,.lettre{{-webkit-print-color-adjust:exact;print-color-adjust:exact}}}}
 </style></head><body><main>
 <header>{ICONES["bouclier"]}<div><h1>Inventaire cryptographique</h1>
-<p>Analyse du {date} · {len(resultats)} service(s) · CryptoCarto 1.3</p></div>
+<p>Analyse du {date} · {len(resultats)} service(s) · CryptoCarto {VERSION}</p></div>
 <div class="note"><div class="lettre" style="background:{couleur_note}">{lettre}</div>
 <div><strong>Note globale : {note}/100</strong><br><span class="aide">moyenne des services, chacun noté sur 100</span></div></div></header>
 <h2>Tableau de bord</h2>{tableau_de_bord(resultats, compteurs)}
+<h2>Échéances des certificats</h2><section class="bloc">{section_echeances(resultats)}
+<p class="aide">« À renouveler » : moins de 30 jours, ou moins d'un tiers de la durée de vie pour les certificats courts.
+« Urgent » : moins de 7 jours, ou moins de 10 %.</p></section>
 <h2>Filtrer par gravité</h2><div class="tuiles">{tuiles}</div>
 <p class="aide">Cliquez sur un niveau pour n'afficher que ces constats. Cliquez à nouveau pour tout réafficher.</p>
 <h2>Plan d'action, par priorité</h2><section class="bloc"><ul class="plan">{plan}</ul></section>
@@ -614,7 +711,15 @@ def main():
     with open("cbom.json", "w", encoding="utf-8") as f:
         json.dump(produire_cbom(resultats), f, indent=2, ensure_ascii=False)
     produire_rapport(resultats, "rapport.html")
-    print("Terminé : cbom.json (CBOM CycloneDX) et rapport.html (rapport lisible).")
+    alertes = produire_alertes(resultats)
+    with open("alertes.json", "w", encoding="utf-8") as f:
+        json.dump(alertes, f, indent=2, ensure_ascii=False)
+
+    for a in alertes["alertes"]:
+        print(f"  [{a['etat']}] {a['service']} : fin le {date_fr(a['expire_le'])}")
+    for a in alertes["non_verifies"]:
+        print(f"  [NON VÉRIFIÉ] {a['service']} : {a['raison']}")
+    print("Terminé : cbom.json (CBOM CycloneDX), rapport.html (rapport lisible) et alertes.json (certificats).")
 
 
 if __name__ == "__main__":
