@@ -8,6 +8,7 @@ Cryptographic inventory (CBOM) of a network, focused on post-quantum readiness.
 - Scans TLS services: protocol version, cipher suite, key exchange, certificate (key algorithm, key size, signature, expiry), and legacy versions still accepted (TLS 1.0 / 1.1).
 - Scans SSH services: host keys and their size, key exchange and signature algorithms announced by the server, post-quantum support (mlkem768x25519-sha256, sntrup761x25519).
 - Detects the X25519MLKEM768 hybrid post-quantum key exchange.
+- Reports post-quantum certificates (ML-DSA, SLH-DSA) separately from key exchange. A certificate counts only if both its key and its signature are post-quantum.
 - Rates every finding as CRITICAL, HIGH, MEDIUM, LOW or OK, with a recommendation.
 - Generates a CycloneDX 1.6 CBOM and a self-contained HTML dashboard that works offline.
 - Tracks certificate expiry: valid, to renew, urgent, expired, not yet valid. Thresholds adapt to short-lived certificates.
