@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CryptoCarto - version 1.6
+CryptoCarto - version 1.7
 Inventaire cryptographique (CBOM) d'un réseau, orienté post-quantique.
 
 Auteur : Kami
@@ -30,7 +30,7 @@ SIGNATURES_PQ = ("ml-dsa", "mldsa", "slh-dsa")
 
 DELAI = 10  # secondes avant d'abandonner une connexion
 
-VERSION = "1.6"
+VERSION = "1.7"
 
 # Seuils d'alerte des certificats. On prend le plus petit des deux : un nombre de jours fixe,
 # ou une part de la durée de vie. Un certificat de 47 jours n'est donc pas en alerte trop tôt.
@@ -422,6 +422,12 @@ def etat_service(r):
     return r["certificat"].get("etat", "NON VÉRIFIÉ")
 
 
+def pire_constat(r):
+    """Niveau du constat le plus grave du service, tous constats confondus : certificat, versions,
+    algorithmes et préparation post-quantique, comme dans le rapport. None si rien n'a été mesuré."""
+    return min((n for n, _ in r["constats"]), key=NIVEAUX.index, default=None)
+
+
 def lister_services(resultats):
     """Tous les services testés, sains compris, dans l'ordre du fichier de cibles.
     Chaque ligne a les mêmes champs (null si l'information n'existe pas), pour être rangée dans une table.
@@ -432,7 +438,7 @@ def lister_services(resultats):
         services.append({"service": f"{r['hote']}:{r['port']}", "type": r["type"], "etat": etat_service(r),
                          "note": None if "erreur" in r else note_service(r),
                          "expire_le": cert.get("expiration"), "jours_restants": cert.get("jours_restants"),
-                         "raison": r.get("erreur") or cert.get("erreur")})
+                         "raison": r.get("erreur") or cert.get("erreur"), "pire_constat": pire_constat(r)})
     return services
 
 
