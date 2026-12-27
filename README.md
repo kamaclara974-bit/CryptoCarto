@@ -12,7 +12,8 @@ Cryptographic inventory (CBOM) of a network, focused on post-quantum readiness.
 - Rates every finding as CRITICAL, HIGH, MEDIUM, LOW or OK, with a recommendation.
 - Generates a CycloneDX 1.6 CBOM and a self-contained HTML dashboard that works offline.
 - Tracks certificate expiry: valid, to renew, urgent, expired, not yet valid. Thresholds adapt to short-lived certificates.
-- Exports certificate alerts to `alertes.json`, and lists unreachable services as not verified.
+- Exports certificate alerts to `alertes.json`, and lists unreachable TLS services as not verified.
+- Lists every tested service in `alertes.json` (`services`), healthy ones included, ready for a dashboard.
 
 ## Usage
 Recommended: Debian 13 (OpenSSL 3.5+, OpenSSH 10).
@@ -23,6 +24,23 @@ Targets file format, one service per line:
 
     tls 192.168.1.10 443
     ssh 192.168.1.10 22
+
+## The `services` list in `alertes.json`
+One entry per tested service, always with the same fields (`null` when there is no value):
+
+| Field | Meaning |
+|---|---|
+| `service` | `host:port` |
+| `type` | `tls` or `ssh` |
+| `etat` | certificate state, see below |
+| `note` | score from 0 to 100, as in the report; `null` if the service was unreachable |
+| `expire_le` | certificate end date, in UTC |
+| `jours_restants` | whole days left |
+| `raison` | why the service is not verified |
+
+Values of `etat`: `VALIDE`, `À RENOUVELER`, `URGENT`, `EXPIRÉ`, `PAS ENCORE VALIDE`, `NON VÉRIFIÉ` (unreachable, or certificate not read), `SANS CERTIFICAT` (SSH service that answered: there is no certificate to track).
+
+`etat` only covers the certificate. A `VALIDE` service can still have weak cryptography: check `note`.
 
 ## Testing method
 Each feature was validated in a lab against a deliberately weak server and a hardened one, then checked in Wireshark (TLS Server Hello, SSH KEXINIT messages).
