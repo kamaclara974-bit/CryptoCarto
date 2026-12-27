@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CryptoCarto - version 1.5
+CryptoCarto - version 1.6
 Inventaire cryptographique (CBOM) d'un réseau, orienté post-quantique.
 
 Auteur : Kami
@@ -30,7 +30,7 @@ SIGNATURES_PQ = ("ml-dsa", "mldsa", "slh-dsa")
 
 DELAI = 10  # secondes avant d'abandonner une connexion
 
-VERSION = "1.5"
+VERSION = "1.6"
 
 # Seuils d'alerte des certificats. On prend le plus petit des deux : un nombre de jours fixe,
 # ou une part de la durée de vie. Un certificat de 47 jours n'est donc pas en alerte trop tôt.
@@ -411,8 +411,33 @@ def certificats_tries(resultats):
     return sorted(lus, key=lambda r: r["certificat"]["expiration"])
 
 
+def etat_service(r):
+    """État d'un service pour la supervision. Il ne parle que du certificat ; la note résume le reste.
+    Un service qu'on n'a pas pu contrôler est « NON VÉRIFIÉ », jamais sain.
+    SSH n'utilise pas de certificat ici : « SANS CERTIFICAT » veut dire joignable, mais rien à surveiller."""
+    if "erreur" in r:
+        return "NON VÉRIFIÉ"
+    if r["type"] == "ssh":
+        return "SANS CERTIFICAT"
+    return r["certificat"].get("etat", "NON VÉRIFIÉ")
+
+
+def lister_services(resultats):
+    """Tous les services testés, sains compris, dans l'ordre du fichier de cibles.
+    Chaque ligne a les mêmes champs (null si l'information n'existe pas), pour être rangée dans une table.
+    La note est null si le service est injoignable : sans mesure, elle vaudrait 100 à tort."""
+    services = []
+    for r in resultats:
+        cert = r.get("certificat", {})
+        services.append({"service": f"{r['hote']}:{r['port']}", "type": r["type"], "etat": etat_service(r),
+                         "note": None if "erreur" in r else note_service(r),
+                         "expire_le": cert.get("expiration"), "jours_restants": cert.get("jours_restants"),
+                         "raison": r.get("erreur") or cert.get("erreur")})
+    return services
+
+
 def produire_alertes(resultats):
-    """Liste courte des certificats à traiter, prête à être envoyée par un outil comme n8n."""
+    """Certificats à traiter, puis état de tous les services testés, pour un outil comme n8n."""
     alertes = []
     for r in certificats_tries(resultats):
         c = r["certificat"]
@@ -422,7 +447,8 @@ def produire_alertes(resultats):
     non_lus = [{"service": f"{r['hote']}:{r['port']}", "raison": r.get("erreur") or r["certificat"]["erreur"]}
                for r in resultats if r["type"] == "tls" and ("erreur" in r or "erreur" in r.get("certificat", {}))]
     return {"date": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-            "nombre_alertes": len(alertes), "alertes": alertes, "non_verifies": non_lus}
+            "nombre_alertes": len(alertes), "alertes": alertes, "non_verifies": non_lus,
+            "services": lister_services(resultats)}
 
 
 def section_echeances(resultats):
@@ -752,7 +778,7 @@ def main():
         print(f"  [{a['etat']}] {a['service']} : fin le {date_fr(a['expire_le'])}")
     for a in alertes["non_verifies"]:
         print(f"  [NON VÉRIFIÉ] {a['service']} : {a['raison']}")
-    print("Terminé : cbom.json (CBOM CycloneDX), rapport.html (rapport lisible) et alertes.json (certificats).")
+    print("Terminé : cbom.json (CBOM CycloneDX), rapport.html (rapport lisible) et alertes.json (certificats et état des services).")
 
 
 if __name__ == "__main__":
