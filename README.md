@@ -37,10 +37,15 @@ One entry per tested service, always with the same fields (`null` when there is 
 | `expire_le` | certificate end date, in UTC |
 | `jours_restants` | whole days left |
 | `raison` | why the service is not verified |
+| `pire_constat` | level of the most serious finding, see below; `null` if the service was unreachable |
 
 Values of `etat`: `VALIDE`, `À RENOUVELER`, `URGENT`, `EXPIRÉ`, `PAS ENCORE VALIDE`, `NON VÉRIFIÉ` (unreachable, or certificate not read), `SANS CERTIFICAT` (SSH service that answered: there is no certificate to track).
 
-`etat` only covers the certificate. A `VALIDE` service can still have weak cryptography: check `note`.
+`etat` only covers the certificate. A `VALIDE` service can still have weak cryptography: check `note` and `pire_constat`.
+
+Values of `pire_constat`, from worst to best: `CRITIQUE`, `ÉLEVÉ`, `MOYEN`, `FAIBLE`, `OK`. It covers every finding in the report:
+- Certificate dates are included: `EXPIRÉ` gives `CRITIQUE`, `URGENT` and `PAS ENCORE VALIDE` give at least `ÉLEVÉ`, `À RENOUVELER` at least `MOYEN`.
+- Post-quantum readiness is included: a service without post-quantum key exchange is at least `ÉLEVÉ`, and a classical TLS certificate is at least `FAIBLE`.
 
 ## Testing method
 Each feature was validated in a lab against a deliberately weak server and a hardened one, then checked in Wireshark (TLS Server Hello, SSH KEXINIT messages).
