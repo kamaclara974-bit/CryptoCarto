@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CryptoCarto - version 1.8
+CryptoCarto - version 1.9
 Inventaire cryptographique (CBOM) d'un réseau, orienté post-quantique.
 
 Auteur : Kami
@@ -30,12 +30,123 @@ SIGNATURES_PQ = ("ml-dsa", "mldsa", "slh-dsa")
 
 DELAI = 10  # secondes avant d'abandonner une connexion
 
-VERSION = "1.8"
+VERSION = "1.9"
 
 # Seuils d'alerte des certificats. On prend le plus petit des deux : un nombre de jours fixe,
 # ou une part de la durée de vie. Un certificat de 47 jours n'est donc pas en alerte trop tôt.
 ALERTE_JOURS, ALERTE_PART = 30, 1 / 3     # « À renouveler »
 URGENT_JOURS, URGENT_PART = 7, 1 / 10     # « Urgent »
+
+
+# ----------------------------------------------------------------------
+# Solutions : une par problème. CryptoCarto conseille, il ne modifie jamais un serveur.
+# ----------------------------------------------------------------------
+ANSSI_CRYPTO = ("ANSSI, choix et dimensionnement des mécanismes cryptographiques, v3.00",
+                "https://messervices.cyber.gouv.fr/documents-guides/anssi-guide-mecanismes-crypto-3.00.pdf")
+ANSSI_PQC = ("ANSSI, FAQ sur la cryptographie post-quantique",
+             "https://cyber.gouv.fr/enjeux-technologiques/cryptographie-post-quantique/faq-pqc/")
+NIST_PQC = ("NIST IR 8547, transition vers la cryptographie post-quantique",
+            "https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf")
+RFC_TLS = ("RFC 8996, abandon de TLS 1.0 et 1.1", "https://www.rfc-editor.org/info/rfc8996")
+TLSREF = ("TLSRef, configuration TLS des serveurs (suite du guide de Mozilla)",
+          "https://docs.tlsref.org/server-side-tls.html")
+CABF = ("CA/Browser Forum, durée des certificats publics (SC-081v3)",
+        "https://cabforum.org/2025/04/11/ballot-sc081v3-introduce-schedule-of-reducing-validity-and-data-reuse-periods/")
+OPENSSH_PQC = ("OpenSSH, cryptographie post-quantique", "https://www.openssh.com/pq.html")
+OPENSSH_RSA = ("OpenSSH 8.8, fin des signatures RSA avec SHA-1", "https://www.openssh.com/txt/release-8.8")
+RFC_KEX = ("RFC 9142, échanges de clés SSH", "https://www.rfc-editor.org/rfc/rfc9142.html")
+
+LIRE_CERTIFICAT = "openssl s_client -connect {cible} </dev/null 2>/dev/null | openssl x509 -noout "
+LIRE_SSH = "ssh -vv -o BatchMode=yes -p {port} {hote} exit 2>&1 | grep "
+RENOUVELER = ("Renouveler le certificat, l'installer, puis recharger le service. Automatiser ensuite le renouvellement "
+              "(protocole ACME, certbot par exemple) : les certificats publics durent 200 jours au plus, "
+              "100 à partir du 15/03/2027 et 47 à partir du 15/03/2029.")
+
+# code du problème : (quoi faire, commande de vérification, résultat attendu, source officielle)
+# {cible}, {hote} et {port} sont remplacés par ceux du service.
+SOLUTIONS = {
+    "tls_injoignable": (
+        "Vérifier que le serveur est allumé, que le port est le bon et qu'aucun pare-feu ne bloque le scanner. "
+        "Si tout est normal, le serveur n'accepte peut-être que TLS 1.0 ou 1.1 : le mettre à jour.",
+        "openssl s_client -connect {cible} -brief </dev/null", "une ligne « Protocol version »", None),
+    "tls_sans_pq": (
+        "Passer à OpenSSL 3.5 ou plus (fourni par Debian 13) et activer TLS 1.3. Si c'est déjà fait, chercher dans la "
+        "configuration une liste de groupes qui retire ML-KEM : ssl_ecdh_curve sous nginx, SSLOpenSSLConfCmd sous Apache.",
+        "openssl s_client -connect {cible} -groups X25519MLKEM768 -brief </dev/null",
+        "« Negotiated TLS1.3 group: X25519MLKEM768 »", ANSSI_PQC),
+    "tls_version_obsolete": (
+        "Mettre à jour le logiciel du serveur, puis n'autoriser que TLS 1.2 et 1.3 : « ssl_protocols TLSv1.2 TLSv1.3; » "
+        "sous nginx, « SSLProtocol -all +TLSv1.2 +TLSv1.3 » sous Apache.",
+        "openssl s_client -connect {cible} -brief </dev/null", "« Protocol version: TLSv1.3 » (ou TLSv1.2)", RFC_TLS),
+    "tls_repli_obsolete": (
+        "N'autoriser que TLS 1.2 et 1.3 : « ssl_protocols TLSv1.2 TLSv1.3; » sous nginx, "
+        "« SSLProtocol -all +TLSv1.2 +TLSv1.3 » sous Apache. Vérifier avant qu'aucun vieux client n'en dépend.",
+        "for v in tls1 tls1_1; do openssl s_client -connect {cible} -$v -cipher DEFAULT:@SECLEVEL=0 -brief </dev/null; done",
+        "deux erreurs, et aucune ligne « Protocol version »", RFC_TLS),
+    "tls_1_2": (
+        "Activer TLS 1.3 en plus de TLS 1.2 (OpenSSL 1.1.1 ou plus) : « ssl_protocols TLSv1.2 TLSv1.3; » sous nginx.",
+        "openssl s_client -connect {cible} -tls1_3 -brief </dev/null", "« Protocol version: TLSv1.3 »", TLSREF),
+    "cert_hachage": (
+        "Demander un nouveau certificat signé en SHA-256 ou plus, l'installer, puis recharger le service.",
+        LIRE_CERTIFICAT + "-text | grep 'Signature Algorithm'", "ni sha1 ni md5 (par exemple sha256WithRSAEncryption)",
+        ANSSI_CRYPTO),
+    "cert_rsa_court": (
+        "Créer une nouvelle clé, RSA de 3072 bits ou ECDSA P-256, puis demander un nouveau certificat avec elle. "
+        "Renouveler le certificat en gardant l'ancienne clé ne suffit pas.",
+        LIRE_CERTIFICAT + "-text | grep 'Public-Key'", "3072 bits en RSA, ou 256 bits en ECDSA", ANSSI_CRYPTO),
+    "cert_rsa_2048": (
+        "Pas d'urgence. Au prochain renouvellement, créer une nouvelle clé RSA de 3072 bits ou ECDSA P-256.",
+        LIRE_CERTIFICAT + "-text | grep 'Public-Key'", "3072 bits en RSA, ou 256 bits en ECDSA", ANSSI_CRYPTO),
+    "cert_classique": (
+        "Rien à changer aujourd'hui. Noter ce certificat dans le plan de migration post-quantique et automatiser son "
+        "renouvellement : le jour venu, le passage à ML-DSA sera plus simple.",
+        LIRE_CERTIFICAT + "-text | grep 'Algorithm'", "ML-DSA, une fois la migration faite", NIST_PQC),
+    "cert_a_renouveler": (RENOUVELER, LIRE_CERTIFICAT + "-enddate", "une date « notAfter » plus lointaine", CABF),
+    "cert_pas_encore_valide": (
+        "Vérifier d'abord la date et l'heure du serveur et de la machine de scan. Si elles sont justes, remettre l'ancien "
+        "certificat s'il est encore valide, ou en demander un nouveau.",
+        "date ; " + LIRE_CERTIFICAT + "-startdate", "une date « notBefore » déjà passée", None),
+    "cert_non_lu": (
+        "Relancer l'analyse. Si le problème continue, lire le certificat à la main avec la commande ci-dessous.",
+        LIRE_CERTIFICAT + "-subject -enddate", "le nom du serveur et une date « notAfter »", None),
+    "ssh_injoignable": (
+        "Vérifier que le service SSH est démarré, que le port est le bon et qu'aucun pare-feu ne bloque le scanner.",
+        "ssh-keyscan -p {port} {hote}", "au moins une clé affichée", None),
+    "ssh_sans_pq": (
+        "Mettre à jour OpenSSH : 9.0 ou plus pour sntrup761, 9.9 ou plus pour mlkem768x25519-sha256. Si c'est déjà fait, "
+        "chercher dans sshd_config une ligne KexAlgorithms qui les retire.",
+        LIRE_SSH + "'KEX algorithms'", "mlkem768x25519-sha256 ou sntrup761x25519-sha512 dans la seconde ligne, celle du serveur",
+        OPENSSH_PQC),
+    "ssh_liste_non_lue": (
+        "Relancer l'analyse. Si le problème continue, vérifier que le serveur ne bloque pas la machine de scan "
+        "(fail2ban, MaxStartups).",
+        LIRE_SSH + "'KEX algorithms'", "deux lignes, la seconde est celle du serveur", None),
+    "ssh_kex_sha1": (
+        "Dans sshd_config, retirer de KexAlgorithms les noms qui finissent par « -sha1 ». Tester avec « sshd -t », "
+        "puis recharger SSH en gardant une session ouverte pour ne pas s'enfermer dehors.",
+        LIRE_SSH + "'KEX algorithms'", "aucun nom en « -sha1 » dans la seconde ligne", RFC_KEX),
+    "ssh_rsa_sha1": (
+        "Dans sshd_config, retirer « ssh-rsa » de HostKeyAlgorithms et garder rsa-sha2-256, rsa-sha2-512 ou ssh-ed25519. "
+        "La clé RSA peut rester : c'est la signature en SHA-1 qui est en cause. Tester avec « sshd -t », puis recharger SSH.",
+        LIRE_SSH + "'host key algorithms'", "« ssh-rsa » absent de la seconde ligne", OPENSSH_RSA),
+    "ssh_cle_courte": (
+        "Créer une clé ed25519 (ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key), retirer la clé RSA de sshd_config, "
+        "puis recharger SSH. Prévenir les utilisateurs : leur client signalera que la clé du serveur a changé.",
+        "ssh-keyscan -p {port} {hote} | ssh-keygen -lf -", "aucune clé RSA de moins de 3072 bits", ANSSI_CRYPTO),
+    "ssh_cle_rsa": (
+        "Pas d'urgence si la clé RSA fait 3072 bits ou plus : proposer aussi une clé ed25519. "
+        "Une clé DSA, elle, est à retirer de sshd_config.",
+        "ssh-keyscan -p {port} {hote} | ssh-keygen -lf -", "une ligne « ED25519 »", ANSSI_CRYPTO),
+}
+
+
+def solution(r, code):
+    """Solution d'un problème, écrite pour ce service : les commandes sont prêtes à copier."""
+    faire, commande, attendu, source = SOLUTIONS[code]
+    for repere, valeur in (("{cible}", f"{r['hote']}:{r['port']}"), ("{hote}", r["hote"]), ("{port}", str(r["port"]))):
+        commande = commande.replace(repere, valeur)
+    return {"faire": faire, "commande": commande, "attendu": attendu,
+            "source": source[0] if source else None, "lien": source[1] if source else None}
 
 
 # ----------------------------------------------------------------------
@@ -189,55 +300,57 @@ def analyser_tls(hote, port):
     # 2. Évaluation
     groupe = resultat["groupe"] or ""
     if any(g.lower() in groupe.lower() for g in GROUPES_PQ):
-        resultat["constats"].append(("OK", "Échange de clés hybride post-quantique (" + groupe + ")."))
+        resultat["constats"].append(("OK", "Échange de clés hybride post-quantique (" + groupe + ").", None))
     else:
         resultat["constats"].append(("ÉLEVÉ", "Échange de clés classique (" + (groupe or "inconnu") +
-                                     ") : exposé au risque « récolter maintenant, déchiffrer plus tard ». "
-                                     "Activer X25519MLKEM768 (OpenSSL 3.5+, nginx/Apache récents)."))
+                                     ") : exposé au risque « récolter maintenant, déchiffrer plus tard ».", "tls_sans_pq"))
 
     version = resultat["version_tls"] or ""
     if version in ("TLSv1", "TLSv1.1", "SSLv3"):
-        resultat["constats"].append(("CRITIQUE", f"Version {version} obsolète : passer en TLS 1.2 minimum, idéalement 1.3."))
+        resultat["constats"].append(("CRITIQUE", f"Version {version} obsolète.", "tls_version_obsolete"))
     elif version == "TLSv1.2":
-        resultat["constats"].append(("MOYEN", "TLS 1.2 : les groupes post-quantiques demandent TLS 1.3."))
+        resultat["constats"].append(("MOYEN", "TLS 1.2 : les groupes post-quantiques demandent TLS 1.3.", "tls_1_2"))
 
     if resultat["versions_obsoletes"]:
         resultat["constats"].append(("ÉLEVÉ", "Le serveur accepte encore " + ", ".join(resultat["versions_obsoletes"]) +
-                                     " : un attaquant peut forcer un repli vers ces versions abandonnées. "
-                                     "Les désactiver et n'autoriser que TLS 1.2 et 1.3."))
+                                     " : un attaquant peut forcer un repli vers ces versions abandonnées.",
+                                     "tls_repli_obsolete"))
 
     cert = resultat["certificat"]
     if "erreur" not in cert:
-        signature = (cert.get("algo_signature") or "").lower()
-        if "sha1" in signature or "md5" in signature:
-            resultat["constats"].append(("CRITIQUE", "Certificat signé avec " + cert["algo_signature"] +
-                                         " : algorithme de hachage cassé, une signature peut être falsifiée. "
-                                         "Réémettre le certificat en SHA-256 minimum."))
+        # La clé d'abord : une nouvelle clé demande un nouveau certificat, ce qui règle aussi une signature trop faible
         algo = (cert.get("algo_cle") or "").lower()
         taille = int(cert["taille_cle"]) if cert.get("taille_cle") else None
         if "rsa" in algo and taille and taille < 2048:
-            resultat["constats"].append(("CRITIQUE", f"Clé RSA de {taille} bits : trop faible dès aujourd'hui."))
+            resultat["constats"].append(("CRITIQUE", f"Clé RSA de {taille} bits : trop faible dès aujourd'hui.", "cert_rsa_court"))
+        elif "rsa" in algo and taille and taille < 3072:
+            resultat["constats"].append(("FAIBLE", f"Clé RSA de {taille} bits : l'ANSSI ne l'accepte que jusqu'à fin 2030.",
+                                         "cert_rsa_2048"))
+        signature = (cert.get("algo_signature") or "").lower()
+        if "sha1" in signature or "md5" in signature:
+            resultat["constats"].append(("CRITIQUE", "Certificat signé avec " + cert["algo_signature"] +
+                                         " : algorithme de hachage cassé, une signature peut être falsifiée.", "cert_hachage"))
         detail = f"clé {cert.get('algo_cle') or '?'}, signature {cert.get('algo_signature') or '?'}"
         if certificat_post_quantique(cert):
-            resultat["constats"].append(("OK", f"Certificat post-quantique ({detail})."))
+            resultat["constats"].append(("OK", f"Certificat post-quantique ({detail}).", None))
         else:
             debut = "Certificat en partie classique" if est_signature_pq(cert.get("algo_cle")) \
                 or est_signature_pq(cert.get("algo_signature")) else "Certificat classique"
             resultat["constats"].append(("FAIBLE", f"{debut} ({detail})"
-                                         " : vulnérable au quantique à terme. Prévoir la migration vers ML-DSA "
-                                         "quand l'écosystème le permettra (crypto-agilité)."))
+                                         " : vulnérable au quantique à terme.", "cert_classique"))
         jours, etat = cert["jours_restants"], cert["etat"]
         if etat == "EXPIRÉ":
-            resultat["constats"].append(("CRITIQUE", f"Certificat expiré depuis le {date_fr(cert['expiration'])}."))
+            resultat["constats"].append(("CRITIQUE", f"Certificat expiré depuis le {date_fr(cert['expiration'])}.", "cert_a_renouveler"))
         elif etat == "PAS ENCORE VALIDE":
-            resultat["constats"].append(("ÉLEVÉ", f"Certificat pas encore valide : il commence le {date_fr(cert['debut'])}."))
+            resultat["constats"].append(("ÉLEVÉ", f"Certificat pas encore valide : il commence le {date_fr(cert['debut'])}.",
+                                         "cert_pas_encore_valide"))
         elif etat == "URGENT":
-            resultat["constats"].append(("ÉLEVÉ", f"Certificat à renouveler en urgence : il expire {dans_jours(jours)}."))
+            resultat["constats"].append(("ÉLEVÉ", f"Certificat à renouveler en urgence : il expire {dans_jours(jours)}.", "cert_a_renouveler"))
         elif etat == "À RENOUVELER":
-            resultat["constats"].append(("MOYEN", f"Certificat à renouveler : il expire {dans_jours(jours)}."))
+            resultat["constats"].append(("MOYEN", f"Certificat à renouveler : il expire {dans_jours(jours)}.", "cert_a_renouveler"))
     else:
         resultat["constats"].append(("MOYEN", "Certificat non lu : sa date de fin n'est pas surveillée (" +
-                                     cert["erreur"] + ")."))
+                                     cert["erreur"] + ").", "cert_non_lu"))
     return resultat
 
 
@@ -293,30 +406,30 @@ def analyser_ssh(hote, port):
 
     # 4. Évaluation
     if kex_ok:
-        resultat["constats"].append(("OK", "Échange de clés post-quantique accepté : " + ", ".join(kex_ok) + "."))
+        resultat["constats"].append(("OK", "Échange de clés post-quantique accepté : " + ", ".join(kex_ok) + ".", None))
     elif not kex_serveur:
         resultat["constats"].append(("MOYEN", "Échange de clés non testé : le serveur n'a pas donné sa liste "
-                                     "d'algorithmes. Relancer l'analyse."))
+                                     "d'algorithmes.", "ssh_liste_non_lue"))
     else:
-        resultat["constats"].append(("ÉLEVÉ", "Aucun échange de clés post-quantique : mettre à jour OpenSSH "
-                                     "(9.9+ pour mlkem768x25519-sha256)."))
+        resultat["constats"].append(("ÉLEVÉ", "Aucun échange de clés post-quantique : exposé au risque « récolter "
+                                     "maintenant, déchiffrer plus tard ».", "ssh_sans_pq"))
 
     kex_sha1 = [k for k in kex_serveur if k.endswith("-sha1")]
     if kex_sha1:
         resultat["constats"].append(("ÉLEVÉ", "Échange de clés avec SHA-1 encore accepté (" + ", ".join(kex_sha1) +
-                                     ") : SHA-1 est cassé. Le retirer de KexAlgorithms dans sshd_config."))
+                                     ") : SHA-1 est cassé.", "ssh_kex_sha1"))
     if "ssh-rsa" in signatures_serveur:
-        resultat["constats"].append(("ÉLEVÉ", "Signature « ssh-rsa » (RSA avec SHA-1) encore acceptée : "
-                                     "la retirer de HostKeyAlgorithms et garder rsa-sha2-256/512 ou ed25519."))
+        resultat["constats"].append(("ÉLEVÉ", "Signature « ssh-rsa » (RSA avec SHA-1) encore acceptée.", "ssh_rsa_sha1"))
     if not kex_serveur:
         resultat["note"] = "Listes d'algorithmes du serveur non lues (ssh -vv sans réponse)."
 
     taille_rsa = resultat["tailles_cles"].get("RSA")
     if taille_rsa and taille_rsa < 2048:
-        resultat["constats"].append(("CRITIQUE", f"Clé d'hôte RSA de {taille_rsa} bits : trop faible dès aujourd'hui. "
-                                     "Régénérer une clé ed25519 (ou RSA 3072 minimum)."))
+        resultat["constats"].append(("CRITIQUE", f"Clé d'hôte RSA de {taille_rsa} bits : trop faible dès aujourd'hui.",
+                                     "ssh_cle_courte"))
     if any(c == "ssh-rsa" for c in cles) or any(c == "ssh-dss" for c in cles):
-        resultat["constats"].append(("FAIBLE", "Clé d'hôte RSA/DSA : préférer ed25519 en attendant les signatures post-quantiques."))
+        resultat["constats"].append(("FAIBLE", "Clé d'hôte RSA ou DSA : préférer ed25519 en attendant les signatures post-quantiques.",
+                                     "ssh_cle_rsa"))
     return resultat
 
 
@@ -327,7 +440,8 @@ def produire_cbom(resultats):
     composants = []
     for r in resultats:
         ref = f"{r['type']}-{r['hote']}-{r['port']}"
-        proprietes = [{"name": "cryptocarto:constat", "value": f"{niv} - {txt}"} for niv, txt in r["constats"]]
+        proprietes = [{"name": "cryptocarto:constat", "value": f"{niv} - {txt}"} for niv, txt, _ in r["constats"]]
+        proprietes += [{"name": "cryptocarto:solution", "value": f"{txt} {sol['faire']}"} for _, txt, sol in a_corriger(r)]
         if r["type"] == "tls":
             composant = {
                 "type": "cryptographic-asset",
@@ -423,7 +537,7 @@ def etat_service(r):
 def pire_constat(r):
     """Niveau du constat le plus grave du service, tous constats confondus : certificat, versions,
     algorithmes et préparation post-quantique, comme dans le rapport. None si rien n'a été mesuré."""
-    return min((n for n, _ in r["constats"]), key=NIVEAUX.index, default=None)
+    return min((n for n, _, _ in r["constats"]), key=NIVEAUX.index, default=None)
 
 
 def post_quantique(r):
@@ -434,6 +548,14 @@ def post_quantique(r):
     return "OUI" if echange_post_quantique(r) else "NON"
 
 
+def a_corriger(r):
+    """Problèmes du service, du plus grave au moins grave : (niveau, texte, solution).
+    Un service injoignable n'a pas de niveau, car rien n'a été mesuré, mais il a quand même une solution."""
+    if "erreur" in r:
+        return [(None, r["erreur"] + ".", solution(r, r["type"] + "_injoignable"))]
+    return [(n, t, solution(r, code)) for n, t, code in sorted(r["constats"], key=lambda c: NIVEAUX.index(c[0])) if code]
+
+
 def lister_services(resultats):
     """Tous les services testés, sains compris, dans l'ordre du fichier de cibles.
     Chaque ligne a les mêmes champs (null si l'information n'existe pas), pour être rangée dans une table.
@@ -441,11 +563,18 @@ def lister_services(resultats):
     services = []
     for r in resultats:
         cert = r.get("certificat", {})
+        problemes = a_corriger(r)
+        _, probleme, sol = problemes[0] if problemes else (None, None, {})
         services.append({"service": f"{r['hote']}:{r['port']}", "type": r["type"], "etat": etat_service(r),
                          "note": None if "erreur" in r else note_service(r),
                          "expire_le": cert.get("expiration"), "jours_restants": cert.get("jours_restants"),
                          "raison": r.get("erreur") or cert.get("erreur"), "pire_constat": pire_constat(r),
-                         "post_quantique": post_quantique(r)})
+                         "post_quantique": post_quantique(r),
+                         # Le problème le plus grave et sa solution ; les autres sont dans rapport.html
+                         "probleme": probleme, "solution": sol.get("faire"),
+                         "verification": f"{sol['commande']}  # attendu : {sol['attendu']}" if sol else None,
+                         "source": sol.get("lien"),
+                         "autres_problemes": sum(1 for n, _, _ in problemes[1:] if n != "FAIBLE")})
     return services
 
 
@@ -507,7 +636,7 @@ def calculer_note(resultats):
     """Note de 0 à 100. Chaque service part de 100 et perd des points selon ses constats
     (CRITIQUE 25, ÉLEVÉ 10, MOYEN 5, FAIBLE 1). La note globale est la moyenne des services,
     pour qu'un grand réseau ne soit pas pénalisé juste parce qu'il a plus de machines."""
-    notes = [max(0, 100 - sum(POIDS[n] for n, _ in r.get("constats", [])))
+    notes = [max(0, 100 - sum(POIDS[n] for n, _, _ in r.get("constats", [])))
              for r in resultats if "erreur" not in r]
     note = round(sum(notes) / len(notes)) if notes else 0
     lettre = "A" if note >= 90 else "B" if note >= 75 else "C" if note >= 50 else "D" if note >= 25 else "E"
@@ -515,7 +644,7 @@ def calculer_note(resultats):
 
 
 def note_service(r):
-    return max(0, 100 - sum(POIDS[n] for n, _ in r.get("constats", [])))
+    return max(0, 100 - sum(POIDS[n] for n, _, _ in r.get("constats", [])))
 
 
 def echange_post_quantique(r):
@@ -633,7 +762,7 @@ def produire_rapport(resultats, chemin):
     e = html.escape
     compteurs = {n: 0 for n in NIVEAUX}
     for r in resultats:
-        for n, _ in r.get("constats", []):
+        for n, _, _ in r.get("constats", []):
             compteurs[n] += 1
     note, lettre = calculer_note(resultats)
     couleur_note = {"A": "#2f6f4f", "B": "#4d7a3a", "C": "#8a6d12", "D": "#b4531a", "E": "#9b1c1c"}[lettre]
@@ -644,15 +773,20 @@ def produire_rapport(resultats, chemin):
         f'<span class="nombre">{compteurs[n]}</span><span class="libelle">{n}</span></button>'
         for n in NIVEAUX)
 
-    # Plan d'action : tous les problèmes, du plus grave au moins grave
+    # Plan d'action : tous les problèmes et leur solution, du plus grave au moins grave, puis les services injoignables
     actions = []
-    for niveau in NIVEAUX[:-1]:
+    for niveau in NIVEAUX[:-1] + [None]:
         for r in resultats:
-            for n, texte in r.get("constats", []):
-                if n == niveau:
-                    actions.append(
-                        f'<li data-niv="{n}"><span class="niv" style="background:{COULEURS[n]}">{n}</span> '
-                        f'<strong>{e(r["type"].upper())} {e(r["hote"])}:{r["port"]}</strong> : {e(texte)}</li>')
+            for n, texte, sol in a_corriger(r):
+                if n != niveau:
+                    continue
+                filtre, couleur = (f' data-niv="{n}"', COULEURS[n]) if n else ("", "#4a5568")
+                source = (f'<dt>Source</dt><dd><a href="{e(sol["lien"])}">{e(sol["source"])}</a></dd>' if sol["lien"] else "")
+                actions.append(
+                    f'<li{filtre}><span class="niv" style="background:{couleur}">{n or "NON VÉRIFIÉ"}</span> '
+                    f'<strong>{e(r["type"].upper())} {e(r["hote"])}:{r["port"]}</strong> : {e(texte)}'
+                    f'<dl class="solution"><dt>À faire</dt><dd>{e(sol["faire"])}</dd>'
+                    f'<dt>Vérifier</dt><dd><code>{e(sol["commande"])}</code><br>Attendu : {e(sol["attendu"])}</dd>{source}</dl></li>')
     plan = "".join(actions) or "<li>Aucune action nécessaire.</li>"
 
     # Une carte par service analysé
@@ -684,9 +818,9 @@ def produire_rapport(resultats, chemin):
         dl = "".join(f"<dt>{e(k)}</dt><dd>{e(str(v))}</dd>" for k, v in details)
         constats = "".join(
             f'<li data-niv="{n}"><span class="niv" style="background:{COULEURS[n]}">{n}</span> {e(t)}</li>'
-            for n, t in sorted(r["constats"], key=lambda x: NIVEAUX.index(x[0])))
-        niveaux_carte = " ".join(sorted({n for n, _ in r["constats"]}))
-        pire = min((NIVEAUX.index(n) for n, _ in r["constats"]), default=4)
+            for n, t, _ in sorted(r["constats"], key=lambda x: NIVEAUX.index(x[0])))
+        niveaux_carte = " ".join(sorted({n for n, _, _ in r["constats"]}))
+        pire = min((NIVEAUX.index(n) for n, _, _ in r["constats"]), default=4)
         cartes.append(
             f'<article class="carte" data-niveaux="{niveaux_carte}" style="border-left:6px solid {COULEURS[NIVEAUX[pire]]}">'
             f'<h3>{titre}</h3><dl>{dl}</dl><ul class="constats">{constats}</ul></article>')
@@ -713,6 +847,8 @@ section.bloc{{background:#fff;border:1px solid #ddd8cc;border-radius:10px;paddin
 dl{{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:0 0 12px;font-size:.92em}}
 dt{{color:#4a5260;font-weight:600}} dd{{margin:0;word-break:break-word}}
 ul.constats,ul.plan{{list-style:none;padding:0;margin:0}} ul.constats li,ul.plan li{{margin:.5em 0}}
+dl.solution{{margin:8px 0 18px;padding:10px 14px;background:#f4f3ef;border-radius:8px}}
+code{{font-size:.95em;word-break:break-all;user-select:all}}
 .niv{{color:#fff;padding:2px 8px;border-radius:4px;font-size:.78em;font-weight:700;white-space:nowrap}}
 .err{{color:#9b1c1c}} .cache{{display:none!important}}
 .aide{{font-size:.85em;color:#4a5260}}
@@ -747,7 +883,9 @@ header{{-webkit-print-color-adjust:exact;print-color-adjust:exact}} .kpi,.pastil
 « Urgent » : moins de 7 jours, ou moins de 10 %.</p></section>
 <h2>Filtrer par gravité</h2><div class="tuiles">{tuiles}</div>
 <p class="aide">Cliquez sur un niveau pour n'afficher que ces constats. Cliquez à nouveau pour tout réafficher.</p>
-<h2>Plan d'action, par priorité</h2><section class="bloc"><ul class="plan">{plan}</ul></section>
+<h2>Plan d'action, par priorité</h2><section class="bloc">
+<p>CryptoCarto conseille et ne modifie aucun serveur. Avant une correction : garder une copie de la configuration et essayer
+d'abord sur un serveur de test. Les commandes de vérification demandent OpenSSL 3.5 ou plus.</p><ul class="plan">{plan}</ul></section>
 <h2>Détail par service</h2><div class="cartes">{''.join(cartes)}</div>
 <footer>Rapport généré localement par CryptoCarto. Analyse limitée aux services listés et autorisés par le client.
 Les constats « FAIBLE » concernent la menace quantique à venir et relèvent de la planification, pas de l'urgence.</footer>
