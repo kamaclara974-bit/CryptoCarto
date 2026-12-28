@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CryptoCarto - version 1.7
+CryptoCarto - version 1.8
 Inventaire cryptographique (CBOM) d'un réseau, orienté post-quantique.
 
 Auteur : Kami
@@ -30,7 +30,7 @@ SIGNATURES_PQ = ("ml-dsa", "mldsa", "slh-dsa")
 
 DELAI = 10  # secondes avant d'abandonner une connexion
 
-VERSION = "1.7"
+VERSION = "1.8"
 
 # Seuils d'alerte des certificats. On prend le plus petit des deux : un nombre de jours fixe,
 # ou une part de la durée de vie. Un certificat de 47 jours n'est donc pas en alerte trop tôt.
@@ -167,11 +167,13 @@ def analyser_certificat(hote, port):
 def analyser_tls(hote, port):
     resultat = {"type": "tls", "hote": hote, "port": port, "constats": []}
 
-    # 1. On propose d'abord le post-quantique, puis du classique en secours
-    sortie = tester_tls(hote, port, "X25519MLKEM768:X25519:P-256")
+    # 1. On propose d'abord tous les échanges post-quantiques, puis du classique en secours.
+    #    Si le serveur choisit le classique, c'est donc qu'il n'en accepte aucun autre.
+    sortie = tester_tls(hote, port, "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:P-256:P-384")
     if "ERREUR" in sortie or "Protocol version" not in sortie:
         # OpenSSL trop ancien (pas de ML-KEM) ou serveur injoignable : on réessaie en classique
         sortie = tester_tls(hote, port, "X25519:P-256:P-384")
+        resultat["pq_non_teste"] = True
         resultat["note"] = "Test post-quantique impossible depuis cette machine (OpenSSL < 3.5 ?)"
     if "Protocol version" not in sortie:
         resultat["erreur"] = "Connexion TLS impossible"
@@ -284,21 +286,17 @@ def analyser_ssh(hote, port):
     resultat["signatures_serveur"] = signatures_serveur
 
     # 3. Le serveur accepte-t-il un échange de clés post-quantique ?
-    #    On ne s'authentifie pas : on regarde seulement si la négociation passe.
-    kex_ok = []
-    for kex in KEX_SSH_PQ:
-        sortie = lancer(["ssh", "-p", str(port), "-o", f"KexAlgorithms={kex}",
-                         "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no",
-                         "-o", "UserKnownHostsFile=/dev/null", "-o", "ConnectTimeout=5",
-                         f"cryptocarto@{hote}", "exit"])
-        if "no matching key exchange" not in sortie and "Unsupported KEX" not in sortie \
-                and "Bad SSH2 KexAlgorithms" not in sortie and "ERREUR" not in sortie:
-            kex_ok.append(kex)
+    #    Sa propre liste fait foi. Sans elle (connexion coupée, par exemple), on ne conclut pas.
+    kex_ok = [k for k in KEX_SSH_PQ if k in kex_serveur]
     resultat["kex_pq"] = kex_ok
+    resultat["pq_non_teste"] = not kex_serveur
 
     # 4. Évaluation
     if kex_ok:
         resultat["constats"].append(("OK", "Échange de clés post-quantique accepté : " + ", ".join(kex_ok) + "."))
+    elif not kex_serveur:
+        resultat["constats"].append(("MOYEN", "Échange de clés non testé : le serveur n'a pas donné sa liste "
+                                     "d'algorithmes. Relancer l'analyse."))
     else:
         resultat["constats"].append(("ÉLEVÉ", "Aucun échange de clés post-quantique : mettre à jour OpenSSH "
                                      "(9.9+ pour mlkem768x25519-sha256)."))
@@ -428,6 +426,14 @@ def pire_constat(r):
     return min((n for n, _ in r["constats"]), key=NIVEAUX.index, default=None)
 
 
+def post_quantique(r):
+    """OUI ou NON : le service accepte-t-il un échange de clés post-quantique (ML-KEM, ou sntrup761 en SSH) ?
+    None si on n'a pas pu le tester : une absence de réponse n'est pas un « non »."""
+    if "erreur" in r or r.get("pq_non_teste"):
+        return None
+    return "OUI" if echange_post_quantique(r) else "NON"
+
+
 def lister_services(resultats):
     """Tous les services testés, sains compris, dans l'ordre du fichier de cibles.
     Chaque ligne a les mêmes champs (null si l'information n'existe pas), pour être rangée dans une table.
@@ -438,7 +444,8 @@ def lister_services(resultats):
         services.append({"service": f"{r['hote']}:{r['port']}", "type": r["type"], "etat": etat_service(r),
                          "note": None if "erreur" in r else note_service(r),
                          "expire_le": cert.get("expiration"), "jours_restants": cert.get("jours_restants"),
-                         "raison": r.get("erreur") or cert.get("erreur"), "pire_constat": pire_constat(r)})
+                         "raison": r.get("erreur") or cert.get("erreur"), "pire_constat": pire_constat(r),
+                         "post_quantique": post_quantique(r)})
     return services
 
 
