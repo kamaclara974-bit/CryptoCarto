@@ -11,6 +11,7 @@ Cryptographic inventory (CBOM) of a network, focused on post-quantum readiness.
 - Reports post-quantum certificates (ML-DSA, SLH-DSA) separately from key exchange. A certificate counts only if both its key and its signature are post-quantum.
 - Rates every finding as CRITICAL, HIGH, MEDIUM, LOW or OK.
 - Gives a solution for every problem: what to do, a ready-to-copy command to check the fix, the expected result, and an official source (ANSSI, NIST, RFC, OpenSSH...). It only advises: it never changes a server.
+- Ranks services from priority 1 to 4 by combining the severity of the problem with the importance of the server, and names who is responsible for each one.
 - Generates a CycloneDX 1.6 CBOM and a self-contained HTML dashboard that works offline.
 - Tracks certificate expiry: valid, to renew, urgent, expired, not yet valid. Thresholds adapt to short-lived certificates.
 - Exports certificate alerts to `alertes.json`, and lists unreachable TLS services as not verified.
@@ -25,6 +26,25 @@ Targets file format, one service per line:
 
     tls 192.168.1.10 443
     ssh 192.168.1.10 22
+
+Two optional settings can follow, in any order:
+
+    tls 192.168.1.10 443 importance=haute responsable=Équipe web
+
+- `importance`: `haute` (high), `normale` or `basse` (low). Without it, the server counts as `normale`.
+- `responsable`: the team in charge. Prefer a team to a person's name: this text also goes into the exports.
+
+A typing mistake is reported on screen, and the service is still scanned.
+
+## Priorities
+| Most serious problem | `haute` | `normale` | `basse` |
+|---|---|---|---|
+| `CRITIQUE` | 1 | 2 | 3 |
+| `ÉLEVÉ`, or service not verified | 2 | 3 | 4 |
+| `MOYEN` | 3 | 4 | 4 |
+| `FAIBLE` or `OK` | none | none | none |
+
+A score below 25, 50 or 75 counts as `CRITIQUE`, `ÉLEVÉ` or `MOYEN` when it is worse than the most serious finding.
 
 ## The `services` list in `alertes.json`
 One entry per tested service, always with the same fields (`null` when there is no value):
@@ -45,6 +65,9 @@ One entry per tested service, always with the same fields (`null` when there is 
 | `verification` | command to run after the fix, followed by `# attendu :` and the expected result |
 | `source` | link to the official reference; `null` for simple checks such as an unreachable service |
 | `autres_problemes` | number of other problems rated `MOYEN` or worse; all of them are in `rapport.html` |
+| `importance` | importance given in the targets file; `null` if not given |
+| `responsable` | team given in the targets file; `null` if not given |
+| `priorite` | from 1 (first) to 4; `null` if nothing is urgent |
 
 Values of `etat`: `VALIDE`, `À RENOUVELER`, `URGENT`, `EXPIRÉ`, `PAS ENCORE VALIDE`, `NON VÉRIFIÉ` (unreachable, or certificate not read), `SANS CERTIFICAT` (SSH service that answered: there is no certificate to track).
 
@@ -58,7 +81,7 @@ Meaning of `post_quantique`:
 - It covers key exchange only (ML-KEM in TLS and SSH, or sntrup761 in SSH), not the certificate.
 - `null` is not a `NON`: the service was unreachable, or the test could not be done (OpenSSL older than 3.5 on the scanning machine, or SSH algorithm list not read).
 
-The five solution fields were added in version 1.9. If a database stores this list, add the columns before upgrading.
+The five solution fields were added in version 1.9, and `importance`, `responsable` and `priorite` in version 1.10. If a database stores this list, add the columns before upgrading.
 
 ## Testing method
 Each feature was validated in a lab against a deliberately weak server and a hardened one, then checked in Wireshark (TLS Server Hello, SSH KEXINIT messages).
