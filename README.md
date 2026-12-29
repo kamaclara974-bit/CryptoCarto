@@ -12,6 +12,7 @@ Cryptographic inventory (CBOM) of a network, focused on post-quantum readiness.
 - Rates every finding as CRITICAL, HIGH, MEDIUM, LOW or OK.
 - Gives a solution for every problem: what to do, a ready-to-copy command to check the fix, the expected result, and an official source (ANSSI, NIST, RFC, OpenSSH...). It only advises: it never changes a server.
 - Ranks services from priority 1 to 4 by combining the severity of the problem with the importance of the server, and names who is responsible for each one.
+- Reports pending security updates, services still running an old version after an update, and systems out of support, from a read-only report made on each server (Debian and Ubuntu).
 - Generates a CycloneDX 1.6 CBOM and a self-contained HTML dashboard that works offline.
 - Tracks certificate expiry: valid, to renew, urgent, expired, not yet valid. Thresholds adapt to short-lived certificates.
 - Exports certificate alerts to `alertes.json`, and lists unreachable TLS services as not verified.
@@ -27,12 +28,13 @@ Targets file format, one service per line:
     tls 192.168.1.10 443
     ssh 192.168.1.10 22
 
-Two optional settings can follow, in any order:
+Optional settings can follow, in any order:
 
-    tls 192.168.1.10 443 importance=haute responsable=Équipe web
+    tls 192.168.1.10 443 importance=haute responsable=Équipe web machine=srv-web
 
 - `importance`: `haute` (high), `normale` or `basse` (low). Without it, the server counts as `normale`.
 - `responsable`: the team in charge. Prefer a team to a person's name: this text also goes into the exports.
+- `machine`: the name of the update report of this server, see [Available updates](#available-updates).
 
 A typing mistake is reported on screen, and the service is still scanned.
 
@@ -45,6 +47,32 @@ A typing mistake is reported on screen, and the service is still scanned.
 | `FAIBLE` or `OK` | none | none | none |
 
 A score below 25, 50 or 75 counts as `CRITIQUE`, `ÉLEVÉ` or `MOYEN` when it is worse than the most serious finding.
+
+## Available updates
+Debian and Ubuntu fix security problems without changing the version number seen from the network, so a remote scan cannot tell whether a server is up to date. `releve_maj.py` answers from inside the server, with its owner's agreement:
+
+1. On the server: `sudo apt update`, then `sudo python3 releve_maj.py > srv-web.json`. It needs no installation, writes only to its output and changes nothing on the server.
+2. Copy the file to the `releves` folder next to `cryptocarto.py`.
+3. Add `machine=srv-web` to the lines of that server in the targets file.
+
+Without `sudo` the report still works, but it may not recognise the programs of other accounts. The file lists software versions: keep it private.
+
+Values of `mises_a_jour`:
+
+| Value | Meaning | Finding |
+|---|---|---|
+| `SÉCURITÉ` | a security fix for a cryptography package is waiting | `ÉLEVÉ` |
+| `À REDÉMARRER` | the fix is installed, but the service still runs the old version | `ÉLEVÉ` |
+| `FIN DE SUPPORT` | the system no longer receives standard security fixes | `ÉLEVÉ` |
+| `À VÉRIFIER` | no conclusion: report missing or over 3 days old, package lists over 7 days old, service in a container... | none |
+| `DISPONIBLE` | an update is waiting, without a security label | none |
+| `À JOUR` | nothing waiting for the cryptography packages, and the service runs the current version | none |
+
+Limits:
+- Debian, Ubuntu and their derivatives only (`apt`).
+- Only packages installed with `apt`: software installed another way or inside a container is not covered.
+- Packages are checked per machine, restarts per port.
+- The answer is only as recent as the last `apt update` on the server.
 
 ## The `services` list in `alertes.json`
 One entry per tested service, always with the same fields (`null` when there is no value):
@@ -68,6 +96,8 @@ One entry per tested service, always with the same fields (`null` when there is 
 | `importance` | importance given in the targets file; `null` if not given |
 | `responsable` | team given in the targets file; `null` if not given |
 | `priorite` | from 1 (first) to 4; `null` if nothing is urgent |
+| `mises_a_jour` | update state, see [Available updates](#available-updates); `null` if no `machine` is given |
+| `maj_detail` | packages, versions or services concerned |
 
 Values of `etat`: `VALIDE`, `À RENOUVELER`, `URGENT`, `EXPIRÉ`, `PAS ENCORE VALIDE`, `NON VÉRIFIÉ` (unreachable, or certificate not read), `SANS CERTIFICAT` (SSH service that answered: there is no certificate to track).
 
@@ -81,7 +111,7 @@ Meaning of `post_quantique`:
 - It covers key exchange only (ML-KEM in TLS and SSH, or sntrup761 in SSH), not the certificate.
 - `null` is not a `NON`: the service was unreachable, or the test could not be done (OpenSSL older than 3.5 on the scanning machine, or SSH algorithm list not read).
 
-The five solution fields were added in version 1.9, and `importance`, `responsable` and `priorite` in version 1.10. If a database stores this list, add the columns before upgrading.
+The five solution fields were added in version 1.9, `importance`, `responsable` and `priorite` in version 1.10, and `mises_a_jour` and `maj_detail` in version 1.11. If a database stores this list, add the columns before upgrading.
 
 ## Testing method
 Each feature was validated in a lab against a deliberately weak server and a hardened one, then checked in Wireshark (TLS Server Hello, SSH KEXINIT messages).
