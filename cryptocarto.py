@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CryptoCarto - version 1.10
+CryptoCarto - version 1.11
 Inventaire cryptographique (CBOM) d'un réseau, orienté post-quantique.
 
 Auteur : Kami
@@ -13,6 +13,7 @@ Dépendances : Python 3, OpenSSL 3.5 ou plus (Debian 13), client OpenSSH.
 import datetime
 import html
 import json
+import os
 import re
 import ssl
 import subprocess
@@ -30,12 +31,17 @@ SIGNATURES_PQ = ("ml-dsa", "mldsa", "slh-dsa")
 
 DELAI = 10  # secondes avant d'abandonner une connexion
 
-VERSION = "1.10"
+VERSION = "1.11"
 
 # Seuils d'alerte des certificats. On prend le plus petit des deux : un nombre de jours fixe,
 # ou une part de la durée de vie. Un certificat de 47 jours n'est donc pas en alerte trop tôt.
 ALERTE_JOURS, ALERTE_PART = 30, 1 / 3     # « À renouveler »
 URGENT_JOURS, URGENT_PART = 7, 1 / 10     # « Urgent »
+
+# Relevés des mises à jour, faits sur chaque serveur par releve_maj.py : un fichier <machine>.json par serveur
+DOSSIER_RELEVES = "releves"
+RELEVE_JOURS, LISTE_JOURS = 3, 7  # au-delà, un relevé ou une liste de paquets est trop vieux pour dire « à jour »
+CONTENEURS = ("docker-proxy", "rootlessport", "pasta", "slirp4netns")  # programmes qui relaient un port vers un conteneur
 
 
 # ----------------------------------------------------------------------
@@ -54,6 +60,8 @@ CABF = ("CA/Browser Forum, durée des certificats publics (SC-081v3)",
         "https://cabforum.org/2025/04/11/ballot-sc081v3-introduce-schedule-of-reducing-validity-and-data-reuse-periods/")
 OPENSSH_PQC = ("OpenSSH, cryptographie post-quantique", "https://www.openssh.com/pq.html")
 OPENSSH_RSA = ("OpenSSH 8.8, fin des signatures RSA avec SHA-1", "https://www.openssh.com/txt/release-8.8")
+DEBIAN_MAJ = ("Debian, questions fréquentes sur la sécurité", "https://www.debian.org/security/faq#buthow")
+DEBIAN_SUPPORT = ("Debian, durée du support de sécurité", "https://www.debian.org/security/faq#lifespan")
 RFC_KEX = ("RFC 9142, échanges de clés SSH", "https://www.rfc-editor.org/rfc/rfc9142.html")
 
 LIRE_CERTIFICAT = "openssl s_client -connect {cible} </dev/null 2>/dev/null | openssl x509 -noout "
@@ -63,7 +71,7 @@ RENOUVELER = ("Renouveler le certificat, l'installer, puis recharger le service.
               "100 à partir du 15/03/2027 et 47 à partir du 15/03/2029.")
 
 # code du problème : (quoi faire, commande de vérification, résultat attendu, source officielle)
-# {cible}, {hote} et {port} sont remplacés par ceux du service.
+# {cible}, {hote} et {port} sont remplacés par ceux du service ; {machine}, {paquets} et {services} viennent du relevé.
 SOLUTIONS = {
     "tls_injoignable": (
         "Vérifier que le serveur est allumé, que le port est le bon et qu'aucun pare-feu ne bloque le scanner. "
@@ -137,6 +145,17 @@ SOLUTIONS = {
         "Pas d'urgence si la clé RSA fait 3072 bits ou plus : proposer aussi une clé ed25519. "
         "Une clé DSA, elle, est à retirer de sshd_config.",
         "ssh-keyscan -p {port} {hote} | ssh-keygen -lf -", "une ligne « ED25519 »", ANSSI_CRYPTO),
+    "maj_securite": (
+        "Sur la machine {machine} : sudo apt update, puis sudo apt install --only-upgrade {paquets}. "
+        "Redémarrer ensuite les services concernés : jusque-là, ils gardent l'ancienne version en mémoire.",
+        "apt-cache policy {paquets}", "sur {machine}, la même version installée et candidate pour chaque paquet", DEBIAN_MAJ),
+    "maj_redemarrer": (
+        "Sur la machine {machine}, choisir un moment calme et lancer : sudo systemctl restart {services}",
+        "sudo python3 releve_maj.py | grep -A 3 '\"port\": {port},'", "sur {machine}, « \"ancien\": false »", DEBIAN_MAJ),
+    "maj_fin_support": (
+        "Prévoir le passage de {machine} à une version du système encore maintenue. En attendant, vérifier si un support "
+        "prolongé existe et s'il couvre les paquets utilisés.",
+        "cat /etc/os-release", "sur {machine}, une version encore maintenue", DEBIAN_SUPPORT),
 }
 
 
@@ -145,6 +164,8 @@ def solution(r, code):
     faire, commande, attendu, source = SOLUTIONS[code]
     for repere, valeur in (("{cible}", f"{r['hote']}:{r['port']}"), ("{hote}", r["hote"]), ("{port}", str(r["port"]))):
         commande = commande.replace(repere, valeur)
+    for repere, valeur in r.get("maj", {}).get("reperes", {}).items():
+        faire, commande, attendu = (t.replace(repere, valeur) for t in (faire, commande, attendu))
     return {"faire": faire, "commande": commande, "attendu": attendu,
             "source": source[0] if source else None, "lien": source[1] if source else None}
 
@@ -158,7 +179,7 @@ IMPORTANCES = ("haute", "normale", "basse")
 def lire_options(texte, numero):
     """Fin d'une ligne de cible, facultative : importance=haute responsable=Équipe réseau.
     Une faute de frappe est signalée, mais le service est analysé quand même : il ne doit pas disparaître du rapport."""
-    options = {"importance": None, "responsable": None}
+    options = {"importance": None, "responsable": None, "machine": None}
     for morceau in re.split(r"\s+(?=[^\s=]+\s*=)", texte.strip()):
         cle, egal, valeur = (x.strip() for x in morceau.partition("="))
         if not morceau:
@@ -167,15 +188,17 @@ def lire_options(texte, numero):
             options["importance"] = valeur.lower()
         elif cle.lower() == "responsable" and valeur:
             options["responsable"] = valeur
+        elif cle.lower() == "machine" and re.fullmatch(r"[A-Za-z0-9][\w.-]*", valeur):
+            options["machine"] = valeur
         else:
             print(f"Ligne {numero} : « {morceau} » non compris, le service est analysé quand même "
-                  f"(attendu : importance={'|'.join(IMPORTANCES)} ou responsable=nom de l'équipe)")
+                  f"(attendu : importance={'|'.join(IMPORTANCES)}, responsable=nom de l'équipe ou machine=nom du relevé)")
     return options
 
 
 def lire_cibles(chemin):
-    """Chaque ligne : type hôte port, puis au besoin l'importance et le responsable.
-    Ex. : tls 10.10.10.1 443 importance=haute responsable=Équipe réseau"""
+    """Chaque ligne : type hôte port, puis au besoin l'importance, le responsable et la machine (nom du relevé des mises à jour).
+    Ex. : tls 10.10.10.1 443 importance=haute responsable=Équipe réseau machine=srv-web"""
     cibles = []
     with open(chemin, encoding="utf-8") as f:
         for numero, ligne in enumerate(f, 1):
@@ -465,7 +488,9 @@ def produire_cbom(resultats):
         ref = f"{r['type']}-{r['hote']}-{r['port']}"
         proprietes = [{"name": "cryptocarto:constat", "value": f"{niv} - {txt}"} for niv, txt, _ in r["constats"]]
         proprietes += [{"name": "cryptocarto:solution", "value": f"{txt} {sol['faire']}"} for _, txt, sol in a_corriger(r)]
-        proprietes += [{"name": f"cryptocarto:{cle}", "value": r[cle]} for cle in ("importance", "responsable") if r.get(cle)]
+        proprietes += [{"name": f"cryptocarto:{cle}", "value": r[cle]} for cle in ("importance", "responsable", "machine") if r.get(cle)]
+        if r.get("maj"):
+            proprietes.append({"name": "cryptocarto:mises_a_jour", "value": " - ".join(filter(None, (r["maj"]["etat"], r["maj"]["detail"])))})
         if r["type"] == "tls":
             composant = {
                 "type": "cryptographic-asset",
@@ -532,6 +557,109 @@ def produire_cbom(resultats):
         },
         "components": composants,
     }
+
+
+# ----------------------------------------------------------------------
+# Mises à jour : lues dans le relevé fait sur chaque serveur. La version vue depuis le réseau ne suffit pas,
+# car Debian et Ubuntu corrigent les failles sans changer le numéro de version principal.
+# ----------------------------------------------------------------------
+def lire_releve(machine):
+    """Relevé d'une machine, ou {"erreur": ...}. Son contenu finit dans des commandes à copier : tout nom de paquet,
+    de version ou de service inattendu fait donc refuser le relevé entier."""
+    try:
+        with open(os.path.join(DOSSIER_RELEVES, machine + ".json"), encoding="utf-8") as f:
+            releve = json.load(f)
+        paquets_ok = all(re.fullmatch(r"[a-z0-9][a-z0-9+.:-]*", p["paquet"])
+                         and all(re.fullmatch(r"[\w.+:~-]+", p[c]) for c in ("installe", "disponible"))
+                         and {"a_jour", "securite", "suivi", "usages"} <= p.keys() for p in releve["paquets"])
+        ecoute_ok = all({"port", "ancien"} <= x.keys() and all(re.fullmatch(r"\w[\w@:.+-]*", x[c] or "aucun") for c in ("programme", "service"))
+                        for x in releve["ecoute"])
+        if not paquets_ok or not ecoute_ok:
+            return {"erreur": "relevé refusé, contenu inattendu"}
+        releve["autres_securite"] = int(releve["autres_securite"])
+        for champ in ("date", "listes_du", "fin_support"):
+            if releve[champ]:
+                releve[champ] = datetime.datetime.fromisoformat(releve[champ])
+                if not releve[champ].tzinfo:
+                    releve[champ] = releve[champ].replace(tzinfo=datetime.timezone.utc)
+        return releve if releve["date"] else {"erreur": "relevé sans date"}
+    except FileNotFoundError:
+        return {"erreur": f"relevé introuvable ({DOSSIER_RELEVES}/{machine}.json)"}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {"erreur": "relevé illisible"}
+
+
+def jour(date):
+    return date.strftime("%d/%m/%Y")
+
+
+def analyser_maj(r, releve, maintenant):
+    """État des mises à jour d'un service, et ses constats. Sans preuve récente, l'état est « À VÉRIFIER », jamais « À JOUR »."""
+    if "erreur" in releve:
+        return {"etat": "À VÉRIFIER", "detail": releve["erreur"]}, []
+    perime = lambda date, jours: date < maintenant - datetime.timedelta(days=jours)
+    paquets = [p for p in releve["paquets"] if r["type"] in p["usages"]]
+    programme = next((x for x in releve["ecoute"] if x["port"] == r["port"] and x["programme"]), None)
+    a_redemarrer = programme and programme["ancien"] and (programme["service"] or programme["programme"])
+    manque = [p for p in paquets if not p["a_jour"]]
+    securite = [p for p in manque if p["securite"]]
+
+    # Les paquets d'un même logiciel ont la même version : on les regroupe
+    groupes = {}
+    for p in manque:
+        groupes.setdefault((p["installe"], p["disponible"], p["securite"]), []).append(p["paquet"])
+    versions = [f"{', '.join(noms)} : {avant} → {apres}{' (sécurité)' if secu else ''}"
+                for (avant, apres, secu), noms in sorted(groupes.items(), key=lambda g: not g[0][2])]
+    doutes = []
+    if perime(releve["date"], RELEVE_JOURS):
+        doutes.append(f"relevé trop ancien ({jour(releve['date'])})")
+    if not releve["listes_du"]:
+        doutes.append("aucune liste de correctifs de sécurité sur cette machine, lancer « sudo apt update »")
+    elif perime(releve["listes_du"], LISTE_JOURS):
+        doutes.append(f"liste des correctifs trop ancienne ({jour(releve['listes_du'])}), lancer « sudo apt update »")
+    sans_depot = [p["paquet"] for p in paquets if not p["suivi"]]
+    if sans_depot:
+        doutes.append(f"aucun dépôt ne suit {', '.join(sans_depot)}")
+    if not paquets:
+        doutes.append("aucun paquet de cryptographie connu sur cette machine")
+    if not programme:
+        doutes.append(f"programme du port {r['port']} non reconnu, relancer le relevé avec sudo")
+    elif programme["programme"] in CONTENEURS:
+        doutes.append("service dans un conteneur, dont les paquets ne sont pas relevés")
+
+    constats, etat = [], None
+    if securite:
+        etat = "SÉCURITÉ"
+        constats.append(("ÉLEVÉ", f"Correctif de sécurité en attente sur {r['machine']} : "
+                                  f"{', '.join(p['paquet'] for p in securite)}.", "maj_securite"))
+    if a_redemarrer:
+        etat = etat or "À REDÉMARRER"
+        constats.append(("ÉLEVÉ", f"Mise à jour installée sur {r['machine']}, mais l'ancienne version tourne encore : "
+                                  f"{a_redemarrer}.", "maj_redemarrer"))
+    if releve["fin_support"] and releve["fin_support"] < maintenant:
+        etat = etat or "FIN DE SUPPORT"
+        constats.append(("ÉLEVÉ", f"Système de {r['machine']} en fin de support standard depuis le "
+                                  f"{jour(releve['fin_support'])}.", "maj_fin_support"))
+    etat = etat or ("À VÉRIFIER" if doutes else "DISPONIBLE" if manque else "À JOUR")
+    detail = versions + ([f"{a_redemarrer} garde l'ancienne version en mémoire"] if a_redemarrer else []) + doutes
+    if releve["autres_securite"]:
+        detail.append(f"hors cryptographie, {releve['autres_securite']} autre(s) correctif(s) de sécurité en attente sur cette machine")
+    return {"etat": etat, "detail": " ; ".join(detail) or None,
+            "reperes": {"{machine}": r["machine"], "{services}": programme["service"] or f"(le service qui lance {programme['programme']})" if a_redemarrer else "",
+                        "{paquets}": " ".join(p["paquet"] for p in securite)}}, constats
+
+
+def ajouter_mises_a_jour(resultats):
+    """Complète les services dont la cible donne une machine. Les constats passent devant ceux de même gravité :
+    un correctif déjà publié est le plus simple et le plus urgent à appliquer."""
+    maintenant = datetime.datetime.now(datetime.timezone.utc)
+    releves = {m: lire_releve(m) for m in {r["machine"] for r in resultats if r.get("machine")}}
+    for r in resultats:
+        if r.get("machine"):
+            r["maj"], constats = analyser_maj(r, releves[r["machine"]], maintenant)
+            r["releve"] = releves[r["machine"]]
+            if "erreur" not in r:
+                r["constats"] = constats + r["constats"]
 
 
 # ----------------------------------------------------------------------
@@ -620,7 +748,8 @@ def lister_services(resultats):
                          "source": sol.get("lien"),
                          "autres_problemes": sum(1 for n, _, _ in problemes[1:] if n != "FAIBLE"),
                          "importance": r.get("importance"), "responsable": r.get("responsable"),
-                         "priorite": priorite_service(r)})
+                         "priorite": priorite_service(r),
+                         "mises_a_jour": r.get("maj", {}).get("etat"), "maj_detail": r.get("maj", {}).get("detail")})
     return services
 
 
@@ -656,6 +785,27 @@ def section_echeances(resultats):
         return '<p class="aide">Aucun service TLS dans cette analyse.</p>'
     return ('<div class="defile"><table class="echeances"><thead><tr><th>Service</th><th>Émetteur</th><th>Expire le</th>'
             f'<th>Reste</th><th>État</th></tr></thead><tbody>{"".join(lignes)}</tbody></table></div>')
+
+
+COULEURS_MAJ = {"SÉCURITÉ": "#b4531a", "À REDÉMARRER": "#b4531a", "FIN DE SUPPORT": "#b4531a", "À VÉRIFIER": "#4a5568",
+                "DISPONIBLE": "#4d5f8a", "À JOUR": "#2f6f4f"}
+
+
+def section_mises_a_jour(resultats):
+    e, lignes = html.escape, []
+    for r in sorted((r for r in resultats if r.get("maj")), key=lambda r: list(COULEURS_MAJ).index(r["maj"]["etat"])):
+        m, releve = r["maj"], r["releve"]
+        origine = (f'{e(str(releve.get("systeme")))}<br><span class="aide">relevé du {jour(releve["date"])}</span>'
+                   if "erreur" not in releve else "")
+        lignes.append(f'<tr><td><span class="niv" style="background:{COULEURS_MAJ[m["etat"]]}">{m["etat"]}</span></td>'
+                      f'<td><strong>{e(r["type"].upper())} {e(r["hote"])}:{r["port"]}</strong></td>'
+                      f'<td><strong>{e(r["machine"])}</strong><br>{origine}</td><td>{e(m["detail"] or "Rien à installer.")}</td></tr>')
+    sans = sum(1 for r in resultats if not r.get("maj"))
+    reste = f'<p class="aide">{sans} service(s) sans relevé : leurs mises à jour ne sont pas connues.</p>' if sans else ""
+    if not lignes:
+        return reste
+    return ('<div class="defile"><table class="echeances"><thead><tr><th>État</th><th>Service</th><th>Machine</th>'
+            f'<th>Détail</th></tr></thead><tbody>{"".join(lignes)}</tbody></table></div>{reste}')
 
 
 def section_priorites(resultats):
@@ -942,6 +1092,9 @@ header{{-webkit-print-color-adjust:exact;print-color-adjust:exact}} .kpi,.pastil
 <h2>Par où commencer</h2><section class="bloc">{section_priorites(resultats)}
 <p class="aide">La priorité va de 1 à 4 : la gravité du problème, puis l'importance du serveur. Un problème critique sur un serveur important
 passe en premier. L'importance et le responsable se notent dans le fichier de cibles ; sans importance, le serveur compte comme « normale ».</p></section>
+<h2>Mises à jour</h2><section class="bloc">{section_mises_a_jour(resultats)}
+<p class="aide">Lues dans le relevé fait sur chaque serveur par releve_maj.py. « À JOUR » concerne les paquets de cryptographie
+fournis par le système (OpenSSL, OpenSSH, serveurs web et de messagerie), pas un logiciel installé autrement ni dans un conteneur.</p></section>
 <h2>Échéances des certificats</h2><section class="bloc">{section_echeances(resultats)}
 <p class="aide">« À renouveler » : moins de 30 jours, ou moins d'un tiers de la durée de vie pour les certificats courts.
 « Urgent » : moins de 7 jours, ou moins de 10 %.</p></section>
@@ -979,7 +1132,8 @@ def main():
         print(f"Analyse {cible['type'].upper()} {cible['hote']}:{cible['port']} ...")
         analyser = analyser_tls if cible["type"] == "tls" else analyser_ssh
         resultats.append({**analyser(cible["hote"], cible["port"]),
-                          "importance": cible["importance"], "responsable": cible["responsable"]})
+                          **{cle: cible[cle] for cle in ("importance", "responsable", "machine")}})
+    ajouter_mises_a_jour(resultats)
 
     with open("cbom.json", "w", encoding="utf-8") as f:
         json.dump(produire_cbom(resultats), f, indent=2, ensure_ascii=False)
