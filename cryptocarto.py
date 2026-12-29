@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CryptoCarto - version 1.9
+CryptoCarto - version 1.10
 Inventaire cryptographique (CBOM) d'un réseau, orienté post-quantique.
 
 Auteur : Kami
@@ -30,7 +30,7 @@ SIGNATURES_PQ = ("ml-dsa", "mldsa", "slh-dsa")
 
 DELAI = 10  # secondes avant d'abandonner une connexion
 
-VERSION = "1.9"
+VERSION = "1.10"
 
 # Seuils d'alerte des certificats. On prend le plus petit des deux : un nombre de jours fixe,
 # ou une part de la durée de vie. Un certificat de 47 jours n'est donc pas en alerte trop tôt.
@@ -152,19 +152,42 @@ def solution(r, code):
 # ----------------------------------------------------------------------
 # Lecture du fichier de cibles
 # ----------------------------------------------------------------------
+IMPORTANCES = ("haute", "normale", "basse")
+
+
+def lire_options(texte, numero):
+    """Fin d'une ligne de cible, facultative : importance=haute responsable=Équipe réseau.
+    Une faute de frappe est signalée, mais le service est analysé quand même : il ne doit pas disparaître du rapport."""
+    options = {"importance": None, "responsable": None}
+    for morceau in re.split(r"\s+(?=[^\s=]+\s*=)", texte.strip()):
+        cle, egal, valeur = (x.strip() for x in morceau.partition("="))
+        if not morceau:
+            continue
+        if cle.lower() == "importance" and valeur.lower() in IMPORTANCES:
+            options["importance"] = valeur.lower()
+        elif cle.lower() == "responsable" and valeur:
+            options["responsable"] = valeur
+        else:
+            print(f"Ligne {numero} : « {morceau} » non compris, le service est analysé quand même "
+                  f"(attendu : importance={'|'.join(IMPORTANCES)} ou responsable=nom de l'équipe)")
+    return options
+
+
 def lire_cibles(chemin):
-    """Chaque ligne : type hôte port   (ex. : tls 10.10.10.1 443)."""
+    """Chaque ligne : type hôte port, puis au besoin l'importance et le responsable.
+    Ex. : tls 10.10.10.1 443 importance=haute responsable=Équipe réseau"""
     cibles = []
     with open(chemin, encoding="utf-8") as f:
         for numero, ligne in enumerate(f, 1):
             ligne = ligne.strip()
             if not ligne or ligne.startswith("#"):
                 continue
-            morceaux = ligne.split()
-            if len(morceaux) != 3 or morceaux[0] not in ("tls", "ssh"):
+            morceaux = ligne.split(maxsplit=3)
+            if len(morceaux) < 3 or not morceaux[2].isdigit() or morceaux[0] not in ("tls", "ssh"):
                 print(f"Ligne {numero} ignorée (format attendu : tls|ssh hôte port) : {ligne}")
                 continue
-            cibles.append({"type": morceaux[0], "hote": morceaux[1], "port": int(morceaux[2])})
+            cibles.append({"type": morceaux[0], "hote": morceaux[1], "port": int(morceaux[2]),
+                           **lire_options(morceaux[3] if len(morceaux) > 3 else "", numero)})
     return cibles
 
 
@@ -442,6 +465,7 @@ def produire_cbom(resultats):
         ref = f"{r['type']}-{r['hote']}-{r['port']}"
         proprietes = [{"name": "cryptocarto:constat", "value": f"{niv} - {txt}"} for niv, txt, _ in r["constats"]]
         proprietes += [{"name": "cryptocarto:solution", "value": f"{txt} {sol['faire']}"} for _, txt, sol in a_corriger(r)]
+        proprietes += [{"name": f"cryptocarto:{cle}", "value": r[cle]} for cle in ("importance", "responsable") if r.get(cle)]
         if r["type"] == "tls":
             composant = {
                 "type": "cryptographic-asset",
@@ -548,6 +572,26 @@ def post_quantique(r):
     return "OUI" if echange_post_quantique(r) else "NON"
 
 
+def priorite(niveau, importance):
+    """De 1 (à traiter en premier) à 4 : la gravité du problème, puis l'importance du serveur.
+    Critique sur un serveur important : 1. Un cran de moins en gravité ou en importance : un rang de plus.
+    Sans importance donnée, le serveur compte comme « normale ». Un service non vérifié (niveau None) compte comme élevé.
+    Un constat FAIBLE relève de la planification : il n'a pas de priorité."""
+    if niveau in ("FAIBLE", "OK"):
+        return None
+    gravite = {"CRITIQUE": 0, "ÉLEVÉ": 1, None: 1, "MOYEN": 2}[niveau]
+    return min(4, 1 + gravite + IMPORTANCES.index(importance or "normale"))
+
+
+def priorite_service(r):
+    """Priorité du service, d'après son constat le plus grave ou sa note si elle est encore plus mauvaise."""
+    if etat_service(r) == "NON VÉRIFIÉ" and pire_constat(r) != "CRITIQUE":
+        return priorite(None, r.get("importance"))
+    note = note_service(r)
+    selon_note = "CRITIQUE" if note < 25 else "ÉLEVÉ" if note < 50 else "MOYEN" if note < 75 else "OK"
+    return priorite(min(pire_constat(r) or "OK", selon_note, key=NIVEAUX.index), r.get("importance"))
+
+
 def a_corriger(r):
     """Problèmes du service, du plus grave au moins grave : (niveau, texte, solution).
     Un service injoignable n'a pas de niveau, car rien n'a été mesuré, mais il a quand même une solution."""
@@ -574,7 +618,9 @@ def lister_services(resultats):
                          "probleme": probleme, "solution": sol.get("faire"),
                          "verification": f"{sol['commande']}  # attendu : {sol['attendu']}" if sol else None,
                          "source": sol.get("lien"),
-                         "autres_problemes": sum(1 for n, _, _ in problemes[1:] if n != "FAIBLE")})
+                         "autres_problemes": sum(1 for n, _, _ in problemes[1:] if n != "FAIBLE"),
+                         "importance": r.get("importance"), "responsable": r.get("responsable"),
+                         "priorite": priorite_service(r)})
     return services
 
 
@@ -612,11 +658,26 @@ def section_echeances(resultats):
             f'<th>Reste</th><th>État</th></tr></thead><tbody>{"".join(lignes)}</tbody></table></div>')
 
 
+def section_priorites(resultats):
+    """Un service par ligne, le plus urgent en haut. À priorité égale, le problème le plus grave passe devant."""
+    e, lignes = html.escape, []
+    rang = lambda r: (priorite_service(r) or 9, NIVEAUX.index(pire_constat(r) or "ÉLEVÉ"))
+    for r in sorted(resultats, key=rang):
+        p, problemes = priorite_service(r), a_corriger(r)
+        badge = f'<span class="niv" style="background:{COULEURS_PRIORITE[p]}">PRIORITÉ {p}</span>' if p else "Rien d'urgent"
+        lignes.append(f'<tr><td>{badge}</td><td><strong>{e(r["type"].upper())} {e(r["hote"])}:{r["port"]}</strong></td>'
+                      f'<td>{e(r.get("responsable") or "à définir")}</td><td>{r.get("importance") or "à définir"}</td>'
+                      f'<td>{e(problemes[0][1] if problemes else "Aucun problème")}</td></tr>')
+    return ('<div class="defile"><table class="echeances"><thead><tr><th>Priorité</th><th>Service</th><th>Responsable</th>'
+            f'<th>Importance</th><th>Problème le plus grave</th></tr></thead><tbody>{"".join(lignes)}</tbody></table></div>')
+
+
 # ----------------------------------------------------------------------
 # Rapport HTML : tableau de bord autonome (aucune ressource externe, fonctionne hors ligne)
 # ----------------------------------------------------------------------
 NIVEAUX = ["CRITIQUE", "ÉLEVÉ", "MOYEN", "FAIBLE", "OK"]
 COULEURS = {"CRITIQUE": "#9b1c1c", "ÉLEVÉ": "#b4531a", "MOYEN": "#8a6d12", "FAIBLE": "#4a5568", "OK": "#2f6f4f"}
+COULEURS_PRIORITE = {1: "#9b1c1c", 2: "#b4531a", 3: "#8a6d12", 4: "#4a5568"}
 POIDS = {"CRITIQUE": 25, "ÉLEVÉ": 10, "MOYEN": 5, "FAIBLE": 1, "OK": 0}
 
 # Pictogrammes en SVG intégré (pas de fichier ni de lien externe)
@@ -773,20 +834,19 @@ def produire_rapport(resultats, chemin):
         f'<span class="nombre">{compteurs[n]}</span><span class="libelle">{n}</span></button>'
         for n in NIVEAUX)
 
-    # Plan d'action : tous les problèmes et leur solution, du plus grave au moins grave, puis les services injoignables
+    # Plan d'action : tous les problèmes et leur solution, par priorité, puis du plus grave au moins grave
     actions = []
-    for niveau in NIVEAUX[:-1] + [None]:
-        for r in resultats:
-            for n, texte, sol in a_corriger(r):
-                if n != niveau:
-                    continue
-                filtre, couleur = (f' data-niv="{n}"', COULEURS[n]) if n else ("", "#4a5568")
-                source = (f'<dt>Source</dt><dd><a href="{e(sol["lien"])}">{e(sol["source"])}</a></dd>' if sol["lien"] else "")
-                actions.append(
-                    f'<li{filtre}><span class="niv" style="background:{couleur}">{n or "NON VÉRIFIÉ"}</span> '
-                    f'<strong>{e(r["type"].upper())} {e(r["hote"])}:{r["port"]}</strong> : {e(texte)}'
-                    f'<dl class="solution"><dt>À faire</dt><dd>{e(sol["faire"])}</dd>'
-                    f'<dt>Vérifier</dt><dd><code>{e(sol["commande"])}</code><br>Attendu : {e(sol["attendu"])}</dd>{source}</dl></li>')
+    problemes = [(priorite(n, r.get("importance")), n, texte, sol, r) for r in resultats for n, texte, sol in a_corriger(r)]
+    problemes.sort(key=lambda x: (x[0] or 9, NIVEAUX.index(x[1] or "ÉLEVÉ")))
+    for p, n, texte, sol, r in problemes:
+        filtre, couleur = (f' data-niv="{n}"', COULEURS[n]) if n else ("", "#4a5568")
+        source = (f'<dt>Source</dt><dd><a href="{e(sol["lien"])}">{e(sol["source"])}</a></dd>' if sol["lien"] else "")
+        actions.append(
+            f'<li{filtre}><span class="niv" style="background:{couleur}">{n or "NON VÉRIFIÉ"}</span> '
+            f'<strong>{f"Priorité {p}, " if p else ""}{e(r["type"].upper())} {e(r["hote"])}:{r["port"]}</strong>'
+            f'{e(" (" + r["responsable"] + ")") if r.get("responsable") else ""} : {e(texte)}'
+            f'<dl class="solution"><dt>À faire</dt><dd>{e(sol["faire"])}</dd>'
+            f'<dt>Vérifier</dt><dd><code>{e(sol["commande"])}</code><br>Attendu : {e(sol["attendu"])}</dd>{source}</dl></li>')
     plan = "".join(actions) or "<li>Aucune action nécessaire.</li>"
 
     # Une carte par service analysé
@@ -813,6 +873,7 @@ def produire_rapport(resultats, chemin):
                         ("Échanges de clés", ", ".join(r.get("kex_serveur", [])) or "non lus"),
                         ("Signatures", ", ".join(r.get("signatures_serveur", [])) or "non lues"),
                         ("Échange post-quantique", ", ".join(r.get("kex_pq", [])) or "aucun")]
+        details += [("Responsable", r.get("responsable") or "à définir"), ("Importance", r.get("importance") or "à définir")]
         if r.get("note"):
             details.append(("Remarque", r["note"]))
         dl = "".join(f"<dt>{e(k)}</dt><dd>{e(str(v))}</dd>" for k, v in details)
@@ -878,6 +939,9 @@ header{{-webkit-print-color-adjust:exact;print-color-adjust:exact}} .kpi,.pastil
 <div class="note"><div class="lettre" style="background:{couleur_note}">{lettre}</div>
 <div><strong>Note globale : {note}/100</strong><br><span class="aide">moyenne des services, chacun noté sur 100</span></div></div></header>
 <h2>Tableau de bord</h2>{tableau_de_bord(resultats, compteurs)}
+<h2>Par où commencer</h2><section class="bloc">{section_priorites(resultats)}
+<p class="aide">La priorité va de 1 à 4 : la gravité du problème, puis l'importance du serveur. Un problème critique sur un serveur important
+passe en premier. L'importance et le responsable se notent dans le fichier de cibles ; sans importance, le serveur compte comme « normale ».</p></section>
 <h2>Échéances des certificats</h2><section class="bloc">{section_echeances(resultats)}
 <p class="aide">« À renouveler » : moins de 30 jours, ou moins d'un tiers de la durée de vie pour les certificats courts.
 « Urgent » : moins de 7 jours, ou moins de 10 %.</p></section>
@@ -913,10 +977,9 @@ def main():
     resultats = []
     for cible in lire_cibles(sys.argv[1]):
         print(f"Analyse {cible['type'].upper()} {cible['hote']}:{cible['port']} ...")
-        if cible["type"] == "tls":
-            resultats.append(analyser_tls(cible["hote"], cible["port"]))
-        else:
-            resultats.append(analyser_ssh(cible["hote"], cible["port"]))
+        analyser = analyser_tls if cible["type"] == "tls" else analyser_ssh
+        resultats.append({**analyser(cible["hote"], cible["port"]),
+                          "importance": cible["importance"], "responsable": cible["responsable"]})
 
     with open("cbom.json", "w", encoding="utf-8") as f:
         json.dump(produire_cbom(resultats), f, indent=2, ensure_ascii=False)
