@@ -26,7 +26,7 @@ VERSION = "1.11"
 
 # Paquets qui portent la cryptographie d'un service, et le type de service concerné
 PAQUETS = (
-    (r"openssl|libssl[\d.]+(t64)?", ("tls", "ssh")),
+    (r"openssl(-provider-legacy)?|libssl[\d.]+(t64)?", ("tls", "ssh")),
     (r"libgnutls30(t64)?|libnss3|nginx|nginx-(core|light|full|extras)|apache2|apache2-bin|haproxy|lighttpd|caddy|"
      r"postfix|dovecot-core|exim4-daemon-\w+|stunnel4|openvpn|proftpd-core", ("tls",)),
     (r"openssh-server|dropbear-bin", ("ssh",)),
