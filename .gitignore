@@ -1,3 +1,8 @@
 # Relevés de mises à jour : ils listent les versions installées sur les serveurs, à garder privés
 releves/
 __pycache__/
+cibles*.txt
+autorites.pem
+rapport.html
+cbom.json
+alertes.json
