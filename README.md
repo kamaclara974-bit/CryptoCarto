@@ -147,6 +147,9 @@ Meaning of `post_quantique`:
 
 The five solution fields were added in version 1.9, `importance`, `responsable` and `priorite` in version 1.10, and `mises_a_jour` and `maj_detail` in version 1.11. If a database stores this list, add the columns before upgrading. Version 1.12 adds no field, but a service with a P-256, Ed25519 or RSA 2048 key goes from `FAIBLE` to `MOYEN`. Version 1.13 adds no field either, but new problems can appear (name, authority), and a server limited to TLS 1.0 or 1.1 goes from `NON VÉRIFIÉ` to `CRITIQUE`.
 
+## Sharing with another Grafana
+The folder [`partage-grafana`](partage-grafana/README.md) lets a central Grafana read the results: a read-only account limited to three views, an encrypted connection open to one address, and a dashboard to import.
+
 ## Testing method
 Each feature was validated in a lab against a deliberately weak server and a hardened one, then checked in Wireshark (TLS Server Hello, SSH KEXINIT messages).
 
