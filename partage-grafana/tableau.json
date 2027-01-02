@@ -1,0 +1,669 @@
+{
+ "__inputs": [
+  {
+   "name": "DS_CRYPTOCARTO",
+   "label": "CryptoCarto",
+   "description": "Choisir la source PostgreSQL de CryptoCarto",
+   "type": "datasource",
+   "pluginId": "grafana-postgresql-datasource",
+   "pluginName": "PostgreSQL"
+  }
+ ],
+ "__requires": [
+  {
+   "type": "datasource",
+   "id": "grafana-postgresql-datasource",
+   "name": "PostgreSQL",
+   "version": "1.0.0"
+  }
+ ],
+ "title": "CryptoCarto : chiffrement et certificats",
+ "uid": "cryptocarto-partage",
+ "tags": [
+  "cryptocarto",
+  "sécurité"
+ ],
+ "schemaVersion": 39,
+ "editable": true,
+ "refresh": "15m",
+ "time": {
+  "from": "now-30d",
+  "to": "now"
+ },
+ "timezone": "browser",
+ "panels": [
+  {
+   "id": 1,
+   "type": "stat",
+   "title": "CryptoCarto : chiffrement et certificats",
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 24,
+    "h": 5
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "${DS_CRYPTOCARTO}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT critiques AS \"Critiques\", elevees AS \"Élevées\", non_verifies AS \"Non vérifiés\", certificats_sous_30_jours AS \"Expirent sous 30 jours\", heures_depuis_scan AS \"Dernier scan\" FROM partage.resume",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "${DS_CRYPTOCARTO}"
+     }
+    }
+   ],
+   "options": {
+    "colorMode": "background",
+    "graphMode": "none",
+    "justifyMode": "center",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "textMode": "value_and_name"
+   },
+   "description": "Panneau prévu pour une page d'accueil : il peut être copié seul. Chaque case est verte à zéro. « Dernier scan » devient rouge après 26 heures.",
+   "fieldConfig": {
+    "defaults": {
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       }
+      ]
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Critiques"
+      },
+      "properties": [
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "green",
+           "value": null
+          },
+          {
+           "color": "red",
+           "value": 1
+          }
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Élevées"
+      },
+      "properties": [
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "green",
+           "value": null
+          },
+          {
+           "color": "orange",
+           "value": 1
+          }
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Non vérifiés"
+      },
+      "properties": [
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "green",
+           "value": null
+          },
+          {
+           "color": "purple",
+           "value": 1
+          }
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Expirent sous 30 jours"
+      },
+      "properties": [
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "green",
+           "value": null
+          },
+          {
+           "color": "orange",
+           "value": 1
+          }
+         ]
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Dernier scan"
+      },
+      "properties": [
+       {
+        "id": "thresholds",
+        "value": {
+         "mode": "absolute",
+         "steps": [
+          {
+           "color": "green",
+           "value": null
+          },
+          {
+           "color": "red",
+           "value": 26
+          }
+         ]
+        }
+       },
+       {
+        "id": "unit",
+        "value": "suffix: h"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": 2,
+   "type": "stat",
+   "title": "Services suivis",
+   "gridPos": {
+    "x": 0,
+    "y": 5,
+    "w": 6,
+    "h": 4
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "${DS_CRYPTOCARTO}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT services FROM partage.resume",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "${DS_CRYPTOCARTO}"
+     }
+    }
+   ],
+   "options": {
+    "colorMode": "background",
+    "graphMode": "none",
+    "justifyMode": "center",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "textMode": "auto"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "blue",
+        "value": null
+       }
+      ]
+     }
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 3,
+   "type": "stat",
+   "title": "Moyennes",
+   "gridPos": {
+    "x": 6,
+    "y": 5,
+    "w": 6,
+    "h": 4
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "${DS_CRYPTOCARTO}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT moyennes FROM partage.resume",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "${DS_CRYPTOCARTO}"
+     }
+    }
+   ],
+   "options": {
+    "colorMode": "background",
+    "graphMode": "none",
+    "justifyMode": "center",
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "textMode": "auto"
+   },
+   "fieldConfig": {
+    "defaults": {
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "green",
+        "value": null
+       },
+       {
+        "color": "yellow",
+        "value": 1
+       }
+      ]
+     }
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 4,
+   "type": "gauge",
+   "title": "Échange de clés post-quantique",
+   "gridPos": {
+    "x": 12,
+    "y": 5,
+    "w": 12,
+    "h": 4
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "${DS_CRYPTOCARTO}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT post_quantique_pourcent FROM partage.resume",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "${DS_CRYPTOCARTO}"
+     }
+    }
+   ],
+   "options": {
+    "reduceOptions": {
+     "calcs": [
+      "lastNotNull"
+     ],
+     "fields": "",
+     "values": false
+    },
+    "showThresholdMarkers": true
+   },
+   "fieldConfig": {
+    "defaults": {
+     "unit": "percent",
+     "min": 0,
+     "max": 100,
+     "thresholds": {
+      "mode": "absolute",
+      "steps": [
+       {
+        "color": "red",
+        "value": null
+       },
+       {
+        "color": "orange",
+        "value": 50
+       },
+       {
+        "color": "green",
+        "value": 100
+       }
+      ]
+     }
+    },
+    "overrides": []
+   }
+  },
+  {
+   "id": 5,
+   "type": "table",
+   "title": "À traiter, du plus urgent au moins urgent",
+   "gridPos": {
+    "x": 0,
+    "y": 9,
+    "w": 24,
+    "h": 11
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "${DS_CRYPTOCARTO}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "format": "table",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT gravite AS \"Gravité\", priorite AS \"Priorité\", nom AS \"Serveur\", service AS \"Adresse et port\", constat AS \"Constat\", solution AS \"À faire\", responsable AS \"Équipe\", to_char(expire_le, 'DD/MM/YYYY') AS \"Expire le\" FROM partage.services WHERE gravite NOT IN ('ok', 'sans certificat') ORDER BY priorite NULLS LAST, ordre, nom",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "${DS_CRYPTOCARTO}"
+     }
+    }
+   ],
+   "options": {
+    "cellHeight": "sm",
+    "showHeader": true
+   },
+   "fieldConfig": {
+    "defaults": {
+     "custom": {
+      "wrapText": true
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Gravité"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 110
+       },
+       {
+        "id": "mappings",
+        "value": [
+         {
+          "type": "value",
+          "options": {
+           "critique": {
+            "text": "CRITIQUE",
+            "color": "red",
+            "index": 0
+           },
+           "élevée": {
+            "text": "ÉLEVÉE",
+            "color": "orange",
+            "index": 1
+           },
+           "moyenne": {
+            "text": "MOYENNE",
+            "color": "yellow",
+            "index": 2
+           },
+           "à vérifier": {
+            "text": "À VÉRIFIER",
+            "color": "blue",
+            "index": 3
+           },
+           "non vérifié": {
+            "text": "NON VÉRIFIÉ",
+            "color": "purple",
+            "index": 4
+           },
+           "ok": {
+            "text": "OK",
+            "color": "green",
+            "index": 5
+           },
+           "sans certificat": {
+            "text": "SANS CERTIFICAT",
+            "color": "#808080",
+            "index": 6
+           }
+          }
+         }
+        ]
+       },
+       {
+        "id": "custom.cellOptions",
+        "value": {
+         "type": "pill"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Priorité"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 80
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Serveur"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 130
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Adresse et port"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 135
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Constat"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 180
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Équipe"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 90
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Expire le"
+      },
+      "properties": [
+       {
+        "id": "custom.width",
+        "value": 100
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "id": 6,
+   "type": "timeseries",
+   "title": "Évolution, scan par scan",
+   "gridPos": {
+    "x": 0,
+    "y": 20,
+    "w": 24,
+    "h": 8
+   },
+   "datasource": {
+    "type": "grafana-postgresql-datasource",
+    "uid": "${DS_CRYPTOCARTO}"
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "format": "time_series",
+     "rawQuery": true,
+     "editorMode": "code",
+     "rawSql": "SELECT date AS \"time\", critiques AS \"Critiques\", eleves AS \"Élevées\", non_verifies AS \"Non vérifiés\" FROM partage.historique WHERE $__timeFilter(date) ORDER BY 1",
+     "datasource": {
+      "type": "grafana-postgresql-datasource",
+      "uid": "${DS_CRYPTOCARTO}"
+     }
+    }
+   ],
+   "options": {
+    "legend": {
+     "displayMode": "list",
+     "placement": "bottom",
+     "showLegend": true
+    },
+    "tooltip": {
+     "mode": "multi"
+    }
+   },
+   "fieldConfig": {
+    "defaults": {
+     "min": 0,
+     "decimals": 0,
+     "custom": {
+      "drawStyle": "line",
+      "lineInterpolation": "stepAfter",
+      "lineWidth": 2,
+      "showPoints": "always",
+      "fillOpacity": 0,
+      "insertNulls": false
+     }
+    },
+    "overrides": [
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Critiques"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "red"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Élevées"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "orange"
+        }
+       }
+      ]
+     },
+     {
+      "matcher": {
+       "id": "byName",
+       "options": "Non vérifiés"
+      },
+      "properties": [
+       {
+        "id": "color",
+        "value": {
+         "mode": "fixed",
+         "fixedColor": "purple"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

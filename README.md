@@ -16,6 +16,8 @@ Cryptographic inventory (CBOM) of a network, focused on post-quantum readiness.
 - Gives a solution for every problem: what to do, a ready-to-copy command to check the fix, the expected result, and an official source (ANSSI, NIST, RFC, OpenSSH...). It only advises: it never changes a server.
 - Ranks services from priority 1 to 4 by combining the severity of the problem with the importance of the server, and names who is responsible for each one.
 - Reports pending security updates, services still running an old version after an update, and systems out of support, from a read-only report made on each server (Debian and Ubuntu).
+- Helps to build the list of servers, from an existing list or an internal address range, see [Building the list of servers](#building-the-list-of-servers).
+- Groups the same fix for several servers into one action, says why it matters, and lists what it does not check.
 - Generates a CycloneDX 1.6 CBOM and a self-contained HTML dashboard that works offline.
 - Tracks certificate expiry: valid, to renew, urgent, expired, not yet valid. Thresholds adapt to short-lived certificates.
 - Exports certificate alerts to `alertes.json`, and lists unreachable TLS services as not verified.
@@ -42,6 +44,22 @@ Optional settings can follow, in any order:
 - `nom`: the name expected in the certificate, useful when the service is listed by IP address, see [Certificate trust](#certificate-trust).
 
 A typing mistake is reported on screen, and the service is still scanned.
+
+## Building the list of servers
+`inventaire.py` helps when nobody has the list:
+
+```
+python3 inventaire.py targets.txt
+```
+
+It opens a page in your browser, reachable only from your own machine, in four steps: the written agreement, the search, the list to review, the report.
+
+- **From an existing list** (spreadsheet saved as CSV, DHCP or DNS export, monitoring tool): only these machines are contacted.
+- **From an internal range**, 1024 addresses at most: 13 usual ports are tried one after the other on each address. Each connection is closed at once, no password is tried and no vulnerability is tested. Public ranges are refused.
+- Nothing is analysed until you have reviewed the list. Services already in the file keep their settings, and the old file is saved with its date.
+- Services on other ports, UDP services and machines that are switched off or behind a firewall are not found.
+
+Linux only for the network hint. The targets file and the results describe the weaknesses of a network: keep them private (`.gitignore` leaves them out).
 
 ## Priorities
 | Most serious problem | `haute` | `normale` | `basse` |
@@ -145,7 +163,10 @@ Meaning of `post_quantique`:
 - It covers key exchange only (ML-KEM in TLS and SSH, or sntrup761 in SSH), not the certificate.
 - `null` is not a `NON`: the service was unreachable, or the test could not be done (OpenSSL older than 3.5 on the scanning machine, or SSH algorithm list not read).
 
-The five solution fields were added in version 1.9, `importance`, `responsable` and `priorite` in version 1.10, and `mises_a_jour` and `maj_detail` in version 1.11. If a database stores this list, add the columns before upgrading. Version 1.12 adds no field, but a service with a P-256, Ed25519 or RSA 2048 key goes from `FAIBLE` to `MOYEN`. Version 1.13 adds no field either, but new problems can appear (name, authority), and a server limited to TLS 1.0 or 1.1 goes from `NON VÉRIFIÉ` to `CRITIQUE`.
+The five solution fields were added in version 1.9, `importance`, `responsable` and `priorite` in version 1.10, and `mises_a_jour` and `maj_detail` in version 1.11. If a database stores this list, add the columns before upgrading. Version 1.12 adds no field, but a service with a P-256, Ed25519 or RSA 2048 key goes from `FAIBLE` to `MOYEN`. Version 1.13 adds no field either, but new problems can appear (name, authority), and a server limited to TLS 1.0 or 1.1 goes from `NON VÉRIFIÉ` to `CRITIQUE`. Version 1.14 changes only the report: one action per problem with all the servers concerned, the reason for each action, and a list of what CryptoCarto does not check.
+
+## Sharing with another Grafana
+The folder [`partage-grafana`](partage-grafana/README.md) lets a central Grafana read the results: a read-only account limited to three views, an encrypted connection open to one address, and a dashboard to import.
 
 ## Testing method
 Each feature was validated in a lab against a deliberately weak server and a hardened one, then checked in Wireshark (TLS Server Hello, SSH KEXINIT messages).
