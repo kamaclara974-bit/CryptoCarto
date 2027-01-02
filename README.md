@@ -10,6 +10,7 @@ Cryptographic inventory (CBOM) of a network, focused on post-quantum readiness.
 - Detects the X25519MLKEM768 hybrid post-quantum key exchange.
 - Reports post-quantum certificates (ML-DSA, SLH-DSA) separately from key exchange. A certificate counts only if both its key and its signature are post-quantum.
 - Rates every finding as CRITICAL, HIGH, MEDIUM, LOW or OK.
+- Checks key types and sizes against the NIST transition calendar (30 December 2026) and the ANSSI notice (18 December 2026), and shows how long each algorithm found stays acceptable, see [Algorithm calendar](#algorithm-calendar).
 - Gives a solution for every problem: what to do, a ready-to-copy command to check the fix, the expected result, and an official source (ANSSI, NIST, RFC, OpenSSH...). It only advises: it never changes a server.
 - Ranks services from priority 1 to 4 by combining the severity of the problem with the importance of the server, and names who is responsible for each one.
 - Reports pending security updates, services still running an old version after an update, and systems out of support, from a read-only report made on each server (Debian and Ubuntu).
@@ -47,6 +48,21 @@ A typing mistake is reported on screen, and the service is still scanned.
 | `FAIBLE` or `OK` | none | none | none |
 
 A score below 25, 50 or 75 counts as `CRITIQUE`, `ÉLEVÉ` or `MOYEN` when it is worse than the most serious finding.
+
+## Algorithm calendar
+Key exchange and signature are judged separately: a recorded key exchange can be decrypted later, while a signature only has to hold at the time of the connection.
+
+| Algorithm | ANSSI notice (18/12/2026) | NIST calendar (30/12/2026) | Finding for a certificate or SSH host key |
+|---|---|---|---|
+| Curves under 384 bits (P-256, Ed25519) | too short | deprecated now, disallowed after 31/12/2027 | `MOYEN`, then `ÉLEVÉ` from 2028 |
+| RSA from 2048 to 3071 bits | too short | acceptable until 31/12/2028, then deprecated, disallowed after 31/12/2032 (planned) | `MOYEN` |
+| RSA from 3072 bits, P-384, P-521 | large enough for the transition | same as above | `FAIBLE`, then `MOYEN` from 2029 |
+| ML-DSA, SLH-DSA | to combine with a classical algorithm | acceptable, no end date | `OK` |
+
+- A key exchange without ML-KEM stays `ÉLEVÉ` whatever its curve. A hybrid such as X25519MLKEM768 is fine: NIST accepts a classical algorithm combined with ML-KEM.
+- NIST does not name X25519. CryptoCarto counts it with the curves under 384 bits, because of its size. This is an interpretation.
+- The NIST dates bind US federal agencies. Elsewhere they are a reference. The dates are written in the code: check the [NIST table](https://csrc.nist.gov/projects/crypto-transitions/timelines) from time to time, it will change. The [ANSSI notice](https://cyber.gouv.fr/actualites/courbes-elliptiques-et-transition-post-quantique/) announces new guides.
+- Not checked: the key of the certificate authority, and the classical key exchange that a hybrid server still offers to old clients.
 
 ## Available updates
 Debian and Ubuntu fix security problems without changing the version number seen from the network, so a remote scan cannot tell whether a server is up to date. `releve_maj.py` answers from inside the server, with its owner's agreement:
@@ -111,7 +127,7 @@ Meaning of `post_quantique`:
 - It covers key exchange only (ML-KEM in TLS and SSH, or sntrup761 in SSH), not the certificate.
 - `null` is not a `NON`: the service was unreachable, or the test could not be done (OpenSSL older than 3.5 on the scanning machine, or SSH algorithm list not read).
 
-The five solution fields were added in version 1.9, `importance`, `responsable` and `priorite` in version 1.10, and `mises_a_jour` and `maj_detail` in version 1.11. If a database stores this list, add the columns before upgrading.
+The five solution fields were added in version 1.9, `importance`, `responsable` and `priorite` in version 1.10, and `mises_a_jour` and `maj_detail` in version 1.11. If a database stores this list, add the columns before upgrading. Version 1.12 adds no field, but a service with a P-256, Ed25519 or RSA 2048 key goes from `FAIBLE` to `MOYEN`.
 
 ## Testing method
 Each feature was validated in a lab against a deliberately weak server and a hardened one, then checked in Wireshark (TLS Server Hello, SSH KEXINIT messages).

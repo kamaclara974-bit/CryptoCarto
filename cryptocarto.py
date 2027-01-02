@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CryptoCarto - version 1.11
+CryptoCarto - version 1.12
 Inventaire cryptographique (CBOM) d'un réseau, orienté post-quantique.
 
 Auteur : Kami
@@ -23,6 +23,9 @@ import uuid
 # Groupes d'échange de clés TLS post-quantiques (hybrides) connus
 GROUPES_PQ = ("X25519MLKEM768", "SecP256r1MLKEM768", "SecP384r1MLKEM1024", "MLKEM")
 
+# Groupes classiques proposés en secours. P-521 et X448 évitent de croire injoignable un serveur qui n'accepte qu'eux.
+GROUPES_CLASSIQUES = "X25519:P-256:P-384:P-521:X448"
+
 # Échanges de clés SSH post-quantiques (hybrides) connus
 KEX_SSH_PQ = ("mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com")
 
@@ -31,7 +34,7 @@ SIGNATURES_PQ = ("ml-dsa", "mldsa", "slh-dsa")
 
 DELAI = 10  # secondes avant d'abandonner une connexion
 
-VERSION = "1.11"
+VERSION = "1.12"
 
 # Seuils d'alerte des certificats. On prend le plus petit des deux : un nombre de jours fixe,
 # ou une part de la durée de vie. Un certificat de 47 jours n'est donc pas en alerte trop tôt.
@@ -51,8 +54,10 @@ ANSSI_CRYPTO = ("ANSSI, choix et dimensionnement des mécanismes cryptographique
                 "https://messervices.cyber.gouv.fr/documents-guides/anssi-guide-mecanismes-crypto-3.00.pdf")
 ANSSI_PQC = ("ANSSI, FAQ sur la cryptographie post-quantique",
              "https://cyber.gouv.fr/enjeux-technologiques/cryptographie-post-quantique/faq-pqc/")
-NIST_PQC = ("NIST IR 8547, transition vers la cryptographie post-quantique",
-            "https://nvlpubs.nist.gov/nistpubs/ir/2026/NIST.IR.8547.pdf")
+ANSSI_AVIS = ("ANSSI, avis du 18/12/2026 sur les courbes elliptiques et la transition post-quantique",
+              "https://cyber.gouv.fr/actualites/courbes-elliptiques-et-transition-post-quantique/")
+NIST_PQC = ("NIST, calendrier de transition des algorithmes (30/12/2026)",
+            "https://csrc.nist.gov/projects/crypto-transitions/timelines")
 RFC_TLS = ("RFC 8996, abandon de TLS 1.0 et 1.1", "https://www.rfc-editor.org/info/rfc8996")
 TLSREF = ("TLSRef, configuration TLS des serveurs (suite du guide de Mozilla)",
           "https://docs.tlsref.org/server-side-tls.html")
@@ -64,6 +69,14 @@ DEBIAN_MAJ = ("Debian, questions fréquentes sur la sécurité", "https://www.de
 DEBIAN_SUPPORT = ("Debian, durée du support de sécurité", "https://www.debian.org/security/faq#lifespan")
 RFC_KEX = ("RFC 9142, échanges de clés SSH", "https://www.rfc-editor.org/rfc/rfc9142.html")
 
+NOUVELLE_CLE = ("Créer une nouvelle clé, ECDSA P-384 ou RSA d'au moins 3072 bits, puis demander un nouveau certificat avec elle "
+                "(avec certbot : --key-type ecdsa --elliptic-curve secp384r1). "
+                "Renouveler le certificat en gardant l'ancienne clé ne suffit pas.")
+CLE_ATTENDUE = "384 bits ou plus avec une courbe, 3072 bits ou plus en RSA"
+NOUVELLE_CLE_SSH = ("Créer une clé ECDSA P-384 : ssh-keygen -t ecdsa -b 384 -N '' -f /etc/ssh/ssh_host_ecdsa384_key. Dans sshd_config, "
+                    "écrire une ligne HostKey par clé à garder, la nouvelle comprise, tester avec « sshd -t », puis recharger SSH. "
+                    "Laisser l'ancienne clé quelques semaines : les clients OpenSSH récents apprennent la nouvelle en se connectant. "
+                    "Retirer ensuite la ligne HostKey de l'ancienne. Un client qui ne connaît pas la nouvelle clé affichera un avertissement.")
 LIRE_CERTIFICAT = "openssl s_client -connect {cible} </dev/null 2>/dev/null | openssl x509 -noout "
 LIRE_SSH = "ssh -vv -o BatchMode=yes -p {port} {hote} exit 2>&1 | grep "
 RENOUVELER = ("Renouveler le certificat, l'installer, puis recharger le service. Automatiser ensuite le renouvellement "
@@ -79,7 +92,8 @@ SOLUTIONS = {
         "openssl s_client -connect {cible} -brief </dev/null", "une ligne « Protocol version »", None),
     "tls_sans_pq": (
         "Passer à OpenSSL 3.5 ou plus (fourni par Debian 13) et activer TLS 1.3. Si c'est déjà fait, chercher dans la "
-        "configuration une liste de groupes qui retire ML-KEM : ssl_ecdh_curve sous nginx, SSLOpenSSLConfCmd sous Apache.",
+        "configuration une liste de groupes qui retire ML-KEM : ssl_ecdh_curve sous nginx, SSLOpenSSLConfCmd sous Apache. "
+        "Pour les clients sans ML-KEM, garder P-384 en secours plutôt que X25519 ou P-256 seuls.",
         "openssl s_client -connect {cible} -groups X25519MLKEM768 -brief </dev/null",
         "« Negotiated TLS1.3 group: X25519MLKEM768 »", ANSSI_PQC),
     "tls_version_obsolete": (
@@ -96,18 +110,14 @@ SOLUTIONS = {
         "openssl s_client -connect {cible} -tls1_3 -brief </dev/null", "« Protocol version: TLSv1.3 »", TLSREF),
     "cert_hachage": (
         "Demander un nouveau certificat signé en SHA-256 ou plus, l'installer, puis recharger le service.",
-        LIRE_CERTIFICAT + "-text | grep 'Signature Algorithm'", "ni sha1 ni md5 (par exemple sha256WithRSAEncryption)",
+        LIRE_CERTIFICAT + "-text | grep 'Signature Algorithm'", "ni md5, ni sha1, ni sha224 (par exemple sha256WithRSAEncryption)",
         ANSSI_CRYPTO),
-    "cert_rsa_court": (
-        "Créer une nouvelle clé, RSA de 3072 bits ou ECDSA P-256, puis demander un nouveau certificat avec elle. "
-        "Renouveler le certificat en gardant l'ancienne clé ne suffit pas.",
-        LIRE_CERTIFICAT + "-text | grep 'Public-Key'", "3072 bits en RSA, ou 256 bits en ECDSA", ANSSI_CRYPTO),
-    "cert_rsa_2048": (
-        "Pas d'urgence. Au prochain renouvellement, créer une nouvelle clé RSA de 3072 bits ou ECDSA P-256.",
-        LIRE_CERTIFICAT + "-text | grep 'Public-Key'", "3072 bits en RSA, ou 256 bits en ECDSA", ANSSI_CRYPTO),
+    "cert_rsa_court": (NOUVELLE_CLE, LIRE_CERTIFICAT + "-text | grep 'Public-Key'", CLE_ATTENDUE, ANSSI_CRYPTO),
+    "cert_cle_a_agrandir": (NOUVELLE_CLE, LIRE_CERTIFICAT + "-text | grep 'Public-Key'", CLE_ATTENDUE, ANSSI_AVIS),
     "cert_classique": (
-        "Rien à changer aujourd'hui. Noter ce certificat dans le plan de migration post-quantique et automatiser son "
-        "renouvellement : le jour venu, le passage à ML-DSA sera plus simple.",
+        "Avec une clé ECDSA P-384 ou RSA d'au moins 3072 bits, rien d'autre à changer aujourd'hui : les certificats "
+        "post-quantiques ne sont pas encore mûrs, selon l'ANSSI. Noter ce certificat dans le plan de migration et automatiser "
+        "son renouvellement : le jour venu, le passage à ML-DSA sera plus simple.",
         LIRE_CERTIFICAT + "-text | grep 'Algorithm'", "ML-DSA, une fois la migration faite", NIST_PQC),
     "cert_a_renouveler": (RENOUVELER, LIRE_CERTIFICAT + "-enddate", "une date « notAfter » plus lointaine", CABF),
     "cert_pas_encore_valide": (
@@ -134,17 +144,18 @@ SOLUTIONS = {
         "puis recharger SSH en gardant une session ouverte pour ne pas s'enfermer dehors.",
         LIRE_SSH + "'KEX algorithms'", "aucun nom en « -sha1 » dans la seconde ligne", RFC_KEX),
     "ssh_rsa_sha1": (
-        "Dans sshd_config, retirer « ssh-rsa » de HostKeyAlgorithms et garder rsa-sha2-256, rsa-sha2-512 ou ssh-ed25519. "
+        "Dans sshd_config, retirer « ssh-rsa » de HostKeyAlgorithms et garder rsa-sha2-256, rsa-sha2-512 ou ecdsa-sha2-nistp384. "
         "La clé RSA peut rester : c'est la signature en SHA-1 qui est en cause. Tester avec « sshd -t », puis recharger SSH.",
         LIRE_SSH + "'host key algorithms'", "« ssh-rsa » absent de la seconde ligne", OPENSSH_RSA),
-    "ssh_cle_courte": (
-        "Créer une clé ed25519 (ssh-keygen -t ed25519 -f /etc/ssh/ssh_host_ed25519_key), retirer la clé RSA de sshd_config, "
-        "puis recharger SSH. Prévenir les utilisateurs : leur client signalera que la clé du serveur a changé.",
-        "ssh-keyscan -p {port} {hote} | ssh-keygen -lf -", "aucune clé RSA de moins de 3072 bits", ANSSI_CRYPTO),
-    "ssh_cle_rsa": (
-        "Pas d'urgence si la clé RSA fait 3072 bits ou plus : proposer aussi une clé ed25519. "
-        "Une clé DSA, elle, est à retirer de sshd_config.",
-        "ssh-keyscan -p {port} {hote} | ssh-keygen -lf -", "une ligne « ED25519 »", ANSSI_CRYPTO),
+    "ssh_cle_courte": (NOUVELLE_CLE_SSH, "ssh-keyscan -p {port} {hote} | ssh-keygen -lf -", "aucune clé RSA de moins de 3072 bits", ANSSI_CRYPTO),
+    "ssh_cle_a_agrandir": (NOUVELLE_CLE_SSH, "ssh-keyscan -p {port} {hote} | ssh-keygen -lf -",
+                           "une ligne « 384 … (ECDSA) » et, à la fin, ni ED25519 ni clé de moins de 384 bits (3072 en RSA)", ANSSI_AVIS),
+    "ssh_dsa": ("Retirer la clé DSA de sshd_config. " + NOUVELLE_CLE_SSH, LIRE_SSH + "'host key algorithms'",
+                "« ssh-dss » absent de la seconde ligne", NIST_PQC),
+    "ssh_cle_classique": (
+        "Avec une clé ECDSA P-384 ou RSA d'au moins 3072 bits, rien d'autre à changer aujourd'hui. OpenSSH 10.7 sait déjà créer "
+        "des clés post-quantiques (ssh-mldsa87-p384) : les prévoir quand le serveur et ses clients auront cette version.",
+        LIRE_SSH + "'host key algorithms'", "un nom en « ssh-mldsa », une fois la migration faite", NIST_PQC),
     "maj_securite": (
         "Sur la machine {machine} : sudo apt update, puis sudo apt install --only-upgrade {paquets}. "
         "Redémarrer ensuite les services concernés : jusque-là, ils gardent l'ancienne version en mémoire.",
@@ -168,6 +179,54 @@ def solution(r, code):
         faire, commande, attendu = (t.replace(repere, valeur) for t in (faire, commande, attendu))
     return {"faire": faire, "commande": commande, "attendu": attendu,
             "source": source[0] if source else None, "lien": source[1] if source else None}
+
+
+# ----------------------------------------------------------------------
+# Calendrier des algorithmes. Dates du NIST (30/12/2026), tailles de l'ANSSI (18/12/2026). À revérifier de temps en temps :
+# le NIST annonce qu'il mettra son tableau à jour. Ces dates obligent l'administration américaine ; ailleurs, ce sont des repères.
+# ----------------------------------------------------------------------
+FIN_PETITES_COURBES = datetime.date(2027, 12, 31)  # courbes de moins de 384 bits : interdites après
+FIN_SANS_RESERVE = datetime.date(2028, 12, 31)     # RSA, DH et courbes d'au moins 384 bits : déconseillés après
+FIN_CLASSIQUE = datetime.date(2032, 12, 31)        # tous les algorithmes cassables par un ordinateur quantique (date prévue)
+FIN_SHA224 = datetime.date(2030, 12, 31)
+
+COURBES = {"prime256v1": ("P-256", 256), "secp256r1": ("P-256", 256), "secp384r1": ("P-384", 384), "secp521r1": ("P-521", 521),
+           "x25519": ("X25519", 256), "x448": ("X448", 448), "ed25519": ("Ed25519", 256), "ed448": ("Ed448", 448)}
+
+
+def famille(nom, taille):
+    """Famille d'un algorithme classique : « interdit » (déjà trop court), « petite courbe » (moins de 384 bits),
+    « RSA court » (moins de 3072 bits) ou « classique »."""
+    if taille and taille < (2048 if nom.startswith(("RSA", "DH")) else 224):
+        return "interdit"
+    if nom.startswith("RSA"):
+        return "RSA court" if taille and taille < 3072 else "classique"
+    if nom.startswith("DH"):
+        return "classique"
+    return "petite courbe" if taille and taille < 384 else "classique"
+
+
+def niveau_echeance(genre, aujourdhui=None):
+    """Gravité d'une clé de signature selon sa famille et la date : elle monte toute seule quand une échéance est passée."""
+    date = aujourdhui or datetime.date.today()
+    if genre == "interdit" or date > FIN_CLASSIQUE or (genre == "petite courbe" and date > FIN_PETITES_COURBES):
+        return "ÉLEVÉ"
+    return "FAIBLE" if genre == "classique" and date <= FIN_SANS_RESERVE else "MOYEN"
+
+
+def calendrier_nist(genre, aujourdhui=None):
+    """Ce que dit le calendrier du NIST à cette date."""
+    date = aujourdhui or datetime.date.today()
+    if genre == "interdit":
+        return "interdit dès maintenant"
+    limite = FIN_PETITES_COURBES if genre == "petite courbe" else FIN_CLASSIQUE
+    if date > limite:
+        return f"interdit après le {jour(limite)}, date dépassée"
+    if genre == "petite courbe":
+        return f"déconseillé dès maintenant, interdit après le {jour(limite)}"
+    if date > FIN_SANS_RESERVE:
+        return f"déconseillé, interdiction prévue après le {jour(limite)}"
+    return f"accepté jusqu'au {jour(FIN_SANS_RESERVE)}, puis déconseillé, interdiction prévue après le {jour(limite)}"
 
 
 # ----------------------------------------------------------------------
@@ -235,6 +294,21 @@ def tester_tls(hote, port, groupes):
     return lancer(commande)
 
 
+def lire_groupe(sortie):
+    """Nom et taille de l'échange de clés choisi par le serveur : (« P-256 », 256), (« DH 2048 bits », 2048)...
+    OpenSSL l'écrit de deux façons : « Negotiated TLS1.3 group: X » ou « Peer Temp Key: ECDH, prime256v1, 256 bits »."""
+    nom = chercher(r"Negotiated TLS1\.3 group:\s*(.+)$", sortie)
+    if nom:
+        return COURBES.get(nom.lower(), (nom, None))
+    morceaux = [m.strip() for m in (chercher(r"(?:Server|Peer) Temp Key:\s*(.+)$", sortie) or "").split(",")]
+    bits = re.match(r"(\d+) bits", morceaux[-1])
+    bits = int(bits.group(1)) if bits else None
+    if morceaux[0] == "DH":
+        return f"DH {bits} bits", bits
+    nom = morceaux[1] if morceaux[0] == "ECDH" and len(morceaux) > 2 else morceaux[0]
+    return COURBES.get(nom.lower(), (nom or None, bits))
+
+
 def versions_obsoletes_acceptees(hote, port):
     """Se présente comme un vieux client (TLS 1.0, puis TLS 1.1) et regarde si le serveur accepte.
     SECLEVEL=0 est nécessaire : sans lui, OpenSSL 3 refuse lui-même ces vieilles versions."""
@@ -296,6 +370,16 @@ def certificat_post_quantique(cert):
     return est_signature_pq(cert.get("algo_cle")) and est_signature_pq(cert.get("algo_signature"))
 
 
+def cle_certificat(cert):
+    """Nom lisible et taille de la clé du certificat : (« RSA 2048 bits », 2048), (« ECDSA P-256 », 256), (« Ed25519 », 256)..."""
+    algo, taille = cert.get("algo_cle") or "?", int(cert["taille_cle"]) if cert.get("taille_cle") else None
+    if "rsa" in algo.lower():
+        return f"RSA {taille or '?'} bits", taille
+    if algo == "id-ecPublicKey":
+        return f"ECDSA {COURBES.get((cert.get('courbe') or '').lower(), (cert.get('courbe') or '?',))[0]}", taille
+    return COURBES.get(algo.lower(), (algo, taille))
+
+
 def analyser_certificat(hote, port):
     """Récupère le certificat du serveur et le décode avec OpenSSL."""
     try:
@@ -317,6 +401,7 @@ def analyser_certificat(hote, port):
         "etat": etat_certificat(debut, fin, maintenant),
         "algo_cle": chercher(r"Public Key Algorithm:\s*(.+)$", texte),
         "taille_cle": chercher(r"Public-Key:\s*\((\d+) bit\)", texte),
+        "courbe": chercher(r"ASN1 OID:\s*(.+)$", texte),
         "algo_signature": chercher(r"Signature Algorithm:\s*(.+)$", texte),
     }
 
@@ -326,10 +411,10 @@ def analyser_tls(hote, port):
 
     # 1. On propose d'abord tous les échanges post-quantiques, puis du classique en secours.
     #    Si le serveur choisit le classique, c'est donc qu'il n'en accepte aucun autre.
-    sortie = tester_tls(hote, port, "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:X25519:P-256:P-384")
+    sortie = tester_tls(hote, port, "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:" + GROUPES_CLASSIQUES)
     if "ERREUR" in sortie or "Protocol version" not in sortie:
         # OpenSSL trop ancien (pas de ML-KEM) ou serveur injoignable : on réessaie en classique
-        sortie = tester_tls(hote, port, "X25519:P-256:P-384")
+        sortie = tester_tls(hote, port, GROUPES_CLASSIQUES)
         resultat["pq_non_teste"] = True
         resultat["note"] = "Test post-quantique impossible depuis cette machine (OpenSSL < 3.5 ?)"
     if "Protocol version" not in sortie:
@@ -338,8 +423,7 @@ def analyser_tls(hote, port):
 
     resultat["version_tls"] = chercher(r"Protocol version:\s*(.+)$", sortie)
     resultat["suite"] = chercher(r"Ciphersuite:\s*(.+)$", sortie)
-    resultat["groupe"] = (chercher(r"Negotiated TLS1\.3 group:\s*(.+)$", sortie)
-                          or chercher(r"(?:Server|Peer) Temp Key:\s*([^,\n]+)", sortie))
+    resultat["groupe"], resultat["taille_groupe"] = lire_groupe(sortie)
     resultat["certificat"] = analyser_certificat(hote, port)
     resultat["versions_obsoletes"] = versions_obsoletes_acceptees(hote, port)
 
@@ -348,8 +432,11 @@ def analyser_tls(hote, port):
     if any(g.lower() in groupe.lower() for g in GROUPES_PQ):
         resultat["constats"].append(("OK", "Échange de clés hybride post-quantique (" + groupe + ").", None))
     else:
+        petite = groupe and famille(groupe, resultat["taille_groupe"]) == "petite courbe"
         resultat["constats"].append(("ÉLEVÉ", "Échange de clés classique (" + (groupe or "inconnu") +
-                                     ") : exposé au risque « récolter maintenant, déchiffrer plus tard ».", "tls_sans_pq"))
+                                     ") : exposé au risque « récolter maintenant, déchiffrer plus tard »." +
+                                     (" Sa courbe fait moins de 384 bits, la taille minimale recommandée par l'ANSSI." if petite else ""),
+                                     "tls_sans_pq"))
 
     version = resultat["version_tls"] or ""
     if version in ("TLSv1", "TLSv1.1", "SSLv3"):
@@ -365,25 +452,31 @@ def analyser_tls(hote, port):
     cert = resultat["certificat"]
     if "erreur" not in cert:
         # La clé d'abord : une nouvelle clé demande un nouveau certificat, ce qui règle aussi une signature trop faible
-        algo = (cert.get("algo_cle") or "").lower()
-        taille = int(cert["taille_cle"]) if cert.get("taille_cle") else None
-        if "rsa" in algo and taille and taille < 2048:
+        nom, taille = cle_certificat(cert)
+        genre = famille(nom, taille)
+        if nom.startswith("RSA") and genre == "interdit":
             resultat["constats"].append(("CRITIQUE", f"Clé RSA de {taille} bits : trop faible dès aujourd'hui.", "cert_rsa_court"))
-        elif "rsa" in algo and taille and taille < 3072:
-            resultat["constats"].append(("FAIBLE", f"Clé RSA de {taille} bits : l'ANSSI ne l'accepte que jusqu'à fin 2030.",
-                                         "cert_rsa_2048"))
+        elif genre == "RSA court":
+            resultat["constats"].append((niveau_echeance(genre), f"Clé RSA de {taille} bits dans le certificat : l'ANSSI recommande "
+                                         "au moins 3072 bits depuis le 18/12/2026.", "cert_cle_a_agrandir"))
+        elif genre in ("petite courbe", "interdit"):
+            resultat["constats"].append((niveau_echeance(genre), f"Clé {nom} dans le certificat : l'ANSSI recommande au moins 384 bits. "
+                                         f"Calendrier du NIST : {calendrier_nist(genre)}.", "cert_cle_a_agrandir"))
         signature = (cert.get("algo_signature") or "").lower()
         if "sha1" in signature or "md5" in signature:
             resultat["constats"].append(("CRITIQUE", "Certificat signé avec " + cert["algo_signature"] +
                                          " : algorithme de hachage cassé, une signature peut être falsifiée.", "cert_hachage"))
-        detail = f"clé {cert.get('algo_cle') or '?'}, signature {cert.get('algo_signature') or '?'}"
+        elif "sha224" in signature or "sha512-224" in signature or "sha3-224" in signature:
+            resultat["constats"].append(("ÉLEVÉ" if datetime.date.today() > FIN_SHA224 else "MOYEN", "Certificat signé avec "
+                                         f"{cert['algo_signature']} : déconseillé par le NIST, interdit après le {jour(FIN_SHA224)}.", "cert_hachage"))
+        detail = f"clé {nom}, signature {cert.get('algo_signature') or '?'}"
         if certificat_post_quantique(cert):
             resultat["constats"].append(("OK", f"Certificat post-quantique ({detail}).", None))
         else:
             debut = "Certificat en partie classique" if est_signature_pq(cert.get("algo_cle")) \
                 or est_signature_pq(cert.get("algo_signature")) else "Certificat classique"
-            resultat["constats"].append(("FAIBLE", f"{debut} ({detail})"
-                                         " : vulnérable au quantique à terme.", "cert_classique"))
+            resultat["constats"].append((niveau_echeance("classique"), f"{debut} ({detail}) : vulnérable au quantique à terme, "
+                                         f"à remplacer par du post-quantique avant le {jour(FIN_CLASSIQUE)} (calendrier du NIST).", "cert_classique"))
         jours, etat = cert["jours_restants"], cert["etat"]
         if etat == "EXPIRÉ":
             resultat["constats"].append(("CRITIQUE", f"Certificat expiré depuis le {date_fr(cert['expiration'])}.", "cert_a_renouveler"))
@@ -425,6 +518,20 @@ def tailles_cles_ssh(sortie_keyscan):
     for taille, type_cle in re.findall(r"^(\d+)\s+\S+\s+.*\((\w+)\)\s*$", empreintes, re.MULTILINE):
         tailles[type_cle] = int(taille)
     return tailles
+
+
+def cles_ssh(r):
+    """Clés d'hôte classiques du serveur : [(nom lisible, taille)]. Les clés post-quantiques et DSA sont traitées à part."""
+    cles = []
+    for cle in r.get("cles_hote", []):
+        if cle == "ssh-rsa":
+            taille = r.get("tailles_cles", {}).get("RSA")
+            cles.append((f"RSA {taille or '?'} bits", taille))
+        elif cle == "ssh-ed25519":
+            cles.append(("Ed25519", 256))
+        elif cle.startswith("ecdsa-sha2-nistp"):
+            cles.append((f"ECDSA P-{cle[16:]}", int(cle[16:])))
+    return cles
 
 
 def analyser_ssh(hote, port):
@@ -473,9 +580,24 @@ def analyser_ssh(hote, port):
     if taille_rsa and taille_rsa < 2048:
         resultat["constats"].append(("CRITIQUE", f"Clé d'hôte RSA de {taille_rsa} bits : trop faible dès aujourd'hui.",
                                      "ssh_cle_courte"))
-    if any(c == "ssh-rsa" for c in cles) or any(c == "ssh-dss" for c in cles):
-        resultat["constats"].append(("FAIBLE", "Clé d'hôte RSA ou DSA : préférer ed25519 en attendant les signatures post-quantiques.",
-                                     "ssh_cle_rsa"))
+    if "ssh-dss" in cles or "ssh-dss" in signatures_serveur:
+        resultat["constats"].append(("ÉLEVÉ", "Clé d'hôte DSA : interdite par le NIST dès maintenant.", "ssh_dsa"))
+    classiques = [(nom, famille(nom, taille)) for nom, taille in cles_ssh(resultat)
+                  if famille(nom, taille) != "interdit"]
+    petites = [nom for nom, genre in classiques if genre == "petite courbe"]
+    if petites:
+        resultat["constats"].append((niveau_echeance("petite courbe"), f"Clés d'hôte à remplacer ({', '.join(petites)}) : l'ANSSI recommande "
+                                     f"au moins 384 bits. Calendrier du NIST : {calendrier_nist('petite courbe')}.", "ssh_cle_a_agrandir"))
+    if any(genre == "RSA court" for _, genre in classiques):
+        resultat["constats"].append((niveau_echeance("RSA court"), f"Clé d'hôte RSA de {taille_rsa} bits : l'ANSSI recommande au moins "
+                                     "3072 bits depuis le 18/12/2026.", "ssh_cle_a_agrandir"))
+    signatures_pq = [s for s in signatures_serveur if est_signature_pq(s) and "-cert" not in s]
+    if signatures_pq:
+        resultat["constats"].append(("OK", "Clé d'hôte post-quantique proposée : " + ", ".join(signatures_pq) + ".", None))
+    elif classiques:
+        resultat["constats"].append((niveau_echeance("classique"), f"Clés d'hôte classiques ({', '.join(nom for nom, _ in classiques)}) : "
+                                     "vulnérables au quantique à terme, à remplacer par du post-quantique avant le "
+                                     f"{jour(FIN_CLASSIQUE)} (calendrier du NIST).", "ssh_cle_classique"))
     return resultat
 
 
@@ -491,6 +613,8 @@ def produire_cbom(resultats):
         proprietes += [{"name": f"cryptocarto:{cle}", "value": r[cle]} for cle in ("importance", "responsable", "machine") if r.get(cle)]
         if r.get("maj"):
             proprietes.append({"name": "cryptocarto:mises_a_jour", "value": " - ".join(filter(None, (r["maj"]["etat"], r["maj"]["detail"])))})
+        proprietes += [{"name": "cryptocarto:calendrier_nist", "value": f"{role}, {nom} : {avis_calendrier(role, nom, genre)[0]}"}
+                       for role, nom, genre in usages(r)]
         if r["type"] == "tls":
             composant = {
                 "type": "cryptographic-asset",
@@ -787,6 +911,72 @@ def section_echeances(resultats):
             f'<th>Reste</th><th>État</th></tr></thead><tbody>{"".join(lignes)}</tbody></table></div>')
 
 
+def usages(r):
+    """Algorithmes vus sur un service : [(rôle, nom, famille)]. Échange de clés et signature sont séparés : le premier protège
+    les données contre une écoute enregistrée aujourd'hui, la seconde l'identité du serveur au moment de la connexion."""
+    if "erreur" in r:
+        return []
+    echange, cle = "Échange de clés", "Clé du certificat" if r["type"] == "tls" else "Clé d'hôte SSH"
+    if r["type"] == "tls":
+        nom, cert = r.get("groupe"), r.get("certificat", {})
+        liste = [(echange, nom, "hybride" if echange_post_quantique(r) else famille(nom, r.get("taille_groupe")))] if nom else []
+        if "erreur" in cert:
+            return liste
+        nom, taille = cle_certificat(cert)
+        return liste + [(cle, nom, "post-quantique" if est_signature_pq(nom) else famille(nom, taille))]
+    kex_pq = r.get("kex_pq", [])
+    liste = [(echange, k, "hybride") for k in kex_pq if "mlkem" in k] or [(echange, k, "sntrup") for k in kex_pq[:1]]
+    if not liste:
+        for k in r.get("kex_serveur", []):
+            if k.startswith(("curve25519", "ecdh-sha2-nistp256")):
+                liste.append((echange, k, "petite courbe"))
+            elif k.startswith(("ecdh-", "diffie-", "curve448")) and not k.endswith("-sha1"):
+                liste.append((echange, k, "classique"))
+    liste += [(cle, nom, famille(nom, taille)) for nom, taille in cles_ssh(r)]
+    liste += [(cle, "DSA", "interdit")] if "ssh-dss" in r.get("cles_hote", []) + r.get("signatures_serveur", []) else []
+    return liste + [(cle, s, "post-quantique") for s in r.get("signatures_serveur", []) if est_signature_pq(s) and "-cert" not in s]
+
+
+def avis_calendrier(role, nom, genre):
+    """(calendrier du NIST, avis de l'ANSSI) pour un algorithme."""
+    if genre == "hybride":
+        return "accepté, sans date de fin", "recommandé dès que possible"
+    if genre == "sntrup":
+        return "non normalisé par le NIST, préférer mlkem768x25519-sha256", "hybride, mais ML-KEM est le choix des normes"
+    if genre == "post-quantique":
+        return "accepté, sans date de fin", "à combiner avec un algorithme classique"
+    nist = calendrier_nist(genre)
+    if "25519" in nom and role == "Échange de clés":
+        nist = "X25519 n'est pas cité par le NIST ; compté ici avec les petites courbes : " + nist
+    if genre == "interdit":
+        return nist, "à remplacer tout de suite"
+    if genre == "petite courbe":
+        return nist, "trop court : 384 bits au moins"
+    if genre == "RSA court":
+        return nist, "trop court : 3072 bits au moins"
+    return nist, "à rendre hybride avec ML-KEM dès que possible" if role == "Échange de clés" \
+        else "taille suffisante en attendant le post-quantique"
+
+
+def section_calendrier(resultats):
+    """Un algorithme par ligne, l'échéance la plus proche en haut, avec les services qui l'utilisent."""
+    e, lignes, vus = html.escape, [], {}
+    for r in resultats:
+        for usage in usages(r):
+            service = f"{r['type'].upper()} {r['hote']}:{r['port']}"
+            if service not in vus.setdefault(usage, []):
+                vus[usage].append(service)
+    ordre = ["interdit", "petite courbe", "RSA court", "classique", "sntrup", "hybride", "post-quantique"]
+    for (role, nom, genre), services in sorted(vus.items(), key=lambda v: (ordre.index(v[0][2]), v[0][0], v[0][1])):
+        nist, anssi = avis_calendrier(role, nom, genre)
+        lignes.append(f'<tr><td><strong>{e(nom)}</strong><br><span class="aide">{role}</span></td><td>{e(", ".join(services))}</td>'
+                      f'<td>{e(nist[0].upper() + nist[1:])}</td><td>{e(anssi[0].upper() + anssi[1:])}</td></tr>')
+    if not lignes:
+        return '<p class="aide">Aucun algorithme lu dans cette analyse.</p>'
+    return ('<div class="defile"><table class="echeances"><thead><tr><th>Algorithme</th><th>Utilisé par</th><th>Calendrier du NIST</th>'
+            f'<th>Avis de l\'ANSSI</th></tr></thead><tbody>{"".join(lignes)}</tbody></table></div>')
+
+
 COULEURS_MAJ = {"SÉCURITÉ": "#b4531a", "À REDÉMARRER": "#b4531a", "FIN DE SUPPORT": "#b4531a", "À VÉRIFIER": "#4a5568",
                 "DISPONIBLE": "#4d5f8a", "À JOUR": "#2f6f4f"}
 
@@ -1010,10 +1200,9 @@ def produire_rapport(resultats, chemin):
         details = []
         if r["type"] == "tls":
             c = r.get("certificat", {})
-            taille = f' {c["taille_cle"]} bits' if c.get("taille_cle") else ""
             details += [("Version", r.get("version_tls")), ("Suite", r.get("suite")),
                         ("Échange de clés", r.get("groupe")),
-                        ("Certificat", f'{c.get("algo_cle") or "non lu"}{taille}'),
+                        ("Certificat", cle_certificat(c)[0] if c.get("algo_cle") else "non lu"),
                         ("Signature", c.get("algo_signature")), ("Expiration", f'{date_fr(c.get("expiration"))} ({c.get("etat", "non lu")})'),
                         ("Versions obsolètes", ", ".join(r.get("versions_obsoletes", [])) or "aucune")]
         else:
@@ -1098,6 +1287,10 @@ fournis par le système (OpenSSL, OpenSSH, serveurs web et de messagerie), pas u
 <h2>Échéances des certificats</h2><section class="bloc">{section_echeances(resultats)}
 <p class="aide">« À renouveler » : moins de 30 jours, ou moins d'un tiers de la durée de vie pour les certificats courts.
 « Urgent » : moins de 7 jours, ou moins de 10 %.</p></section>
+<h2>Calendrier des algorithmes</h2><section class="bloc">{section_calendrier(resultats)}
+<p class="aide">Sources : <a href="{NIST_PQC[1]}">calendrier du NIST du 30/12/2026</a> et <a href="{ANSSI_AVIS[1]}">avis de l'ANSSI du 18/12/2026</a>.
+Les dates du NIST obligent l'administration américaine ; pour une entreprise française, ce sont des repères. Un algorithme classique reste
+accepté quand il est combiné à ML-KEM. Pour un service hybride, l'échange classique encore proposé aux vieux clients n'est pas listé.</p></section>
 <h2>Filtrer par gravité</h2><div class="tuiles">{tuiles}</div>
 <p class="aide">Cliquez sur un niveau pour n'afficher que ces constats. Cliquez à nouveau pour tout réafficher.</p>
 <h2>Plan d'action, par priorité</h2><section class="bloc">
