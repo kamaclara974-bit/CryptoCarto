@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CryptoCarto - version 1.13
+CryptoCarto - version 1.14
 Inventaire cryptographique (CBOM) d'un réseau, orienté post-quantique.
 
 Auteur : Kami
@@ -48,7 +48,7 @@ VIEUX_CLIENT = ("-legacy_server_connect", "-cipher", "DEFAULT:@SECLEVEL=0")
 # Facultatif : autorités internes de l'entreprise et certificats auto-signés qu'elle a approuvés, au format PEM
 AUTORITES = "autorites.pem"
 
-VERSION = "1.13"
+VERSION = "1.14"
 
 # Seuils d'alerte des certificats. On prend le plus petit des deux : un nombre de jours fixe,
 # ou une part de la durée de vie. Un certificat de 47 jours n'est donc pas en alerte trop tôt.
@@ -209,6 +209,60 @@ SOLUTIONS = {
 }
 
 
+# Pour chaque problème : le nom de l'action dans le plan, et le risque en une phrase simple, pour convaincre de la faire.
+NOUVEAU_CERTIFICAT = "Remplacer la clé du certificat par une clé plus longue"
+ACTIONS = {
+    "tls_injoignable": ("Retrouver le service qui ne répond pas", "Ce service n'a pas pu être contrôlé : il peut aller bien ou très mal."),
+    "tls_reglage_faible": ("Relever les réglages de sécurité du serveur", "Les logiciels à jour refuseront de s'y connecter, et ses réglages sont plus faciles à casser."),
+    "tls_sans_pq": ("Activer l'échange de clés post-quantique (ML-KEM)", "Quelqu'un peut enregistrer les échanges aujourd'hui et les déchiffrer plus tard, "
+                    "avec un ordinateur quantique. Cela compte surtout pour les données qui doivent rester secrètes des années."),
+    "tls_version_obsolete": ("Abandonner TLS 1.0 et 1.1", "Ces versions ont des failles connues et sont abandonnées depuis 2021 : ce qui passe par ce serveur, "
+                             "mots de passe compris, est mal protégé."),
+    "tls_repli_obsolete": ("Refuser TLS 1.0 et 1.1", "Un attaquant placé entre le client et le serveur peut chercher à faire utiliser la version la plus faible."),
+    "tls_1_2": ("Activer TLS 1.3", "TLS 1.2 reste acceptable, mais la protection post-quantique n'existe qu'avec TLS 1.3."),
+    "cert_hachage": ("Remplacer le certificat signé avec un hachage trop faible", "Avec un hachage cassé, un attaquant peut fabriquer un faux certificat et se faire passer pour le serveur."),
+    "cert_rsa_court": (NOUVEAU_CERTIFICAT, "Une clé aussi courte peut être cassée : l'attaquant se ferait alors passer pour le serveur."),
+    "cert_cle_a_agrandir": (NOUVEAU_CERTIFICAT, "La clé tient encore aujourd'hui, mais elle passe sous la taille recommandée. Le plus simple est de la changer au prochain renouvellement."),
+    "cert_classique": ("Prévoir le passage aux certificats post-quantiques", "Aucun danger aujourd'hui. Savoir où sont ces certificats évitera de les chercher dans l'urgence."),
+    "cert_nom": ("Corriger le nom du certificat", "Le navigateur affiche une alerte. Les utilisateurs prennent l'habitude de passer outre, et ne verront pas une vraie attaque."),
+    "cert_autosigne": ("Remplacer ou approuver le certificat auto-signé", "Rien ne prouve que c'est le bon serveur : un attaquant peut présenter un certificat du même genre."),
+    "cert_chaine": ("Faire reconnaître l'autorité du certificat", "Les clients qui ne connaissent pas cette autorité affichent une alerte ou refusent la connexion."),
+    "cert_autorite_expiree": ("Mettre à jour les certificats intermédiaires", "L'autorité présentée n'est plus valable : des clients refusent la connexion."),
+    "cert_usage": ("Demander un certificat prévu pour un serveur", "Des clients refusent un certificat qui n'est pas prévu pour cet usage."),
+    "cert_a_renouveler": ("Renouveler le certificat", "Une fois la date passée, les navigateurs affichent une alerte et les échanges automatiques entre logiciels s'arrêtent."),
+    "cert_pas_encore_valide": ("Corriger la date de début du certificat", "Les clients refusent un certificat dont la date de début n'est pas arrivée."),
+    "cert_non_lu": ("Lire le certificat à la main", "Sa date de fin est inconnue : il peut expirer sans prévenir."),
+    "ssh_injoignable": ("Retrouver le service SSH qui ne répond pas", "Ce service n'a pas pu être contrôlé : il peut aller bien ou très mal."),
+    "ssh_sans_pq": ("Activer l'échange de clés post-quantique en SSH", "Quelqu'un peut enregistrer les sessions d'administration aujourd'hui et les déchiffrer plus tard, avec un ordinateur quantique."),
+    "ssh_liste_non_lue": ("Relancer l'analyse de ce serveur SSH", "On ne sait pas quelles protections ce serveur accepte."),
+    "ssh_kex_sha1": ("Retirer SHA-1 des échanges de clés SSH", "SHA-1 est cassé : le garder laisse une protection faible sur les accès d'administration."),
+    "ssh_rsa_sha1": ("Retirer la signature ssh-rsa (SHA-1)", "SHA-1 est cassé : la preuve que c'est le bon serveur n'est plus assez solide."),
+    "ssh_cle_courte": ("Remplacer la clé SSH du serveur", "Une clé aussi courte peut être cassée : l'attaquant se ferait passer pour le serveur et lirait ce que tape l'administrateur."),
+    "ssh_cle_a_agrandir": ("Remplacer la clé SSH du serveur par une clé plus longue", "La clé tient encore aujourd'hui, mais elle passe sous la taille recommandée."),
+    "ssh_dsa": ("Retirer la clé DSA", "DSA n'est plus accepté : sa taille est trop faible."),
+    "ssh_cle_classique": ("Prévoir le passage aux clés SSH post-quantiques", "Aucun danger aujourd'hui. Savoir où sont ces clés évitera de les chercher dans l'urgence."),
+    "maj_securite": ("Installer les mises à jour de sécurité", "La faille corrigée est publique : tout le monde peut savoir comment l'attaquer."),
+    "maj_redemarrer": ("Redémarrer le service mis à jour", "Le correctif est installé, mais le programme en marche a toujours la faille."),
+    "maj_fin_support": ("Changer de version du système", "Les nouvelles failles ne seront plus corrigées sur cette machine."),
+}
+
+# Ce que CryptoCarto ne contrôle pas : (sujet, question à se poser, chapitre du guide de l'ANSSI)
+ANSSI_HYGIENE = "https://messervices.cyber.gouv.fr/guides/guide-dhygiene-informatique"
+HORS_CHAMP = (
+    ("Serveurs absents de la liste", "Toutes les machines sont-elles connues, y compris les anciennes et celles du Wi-Fi ?", "II. Connaître le système d'information"),
+    ("Mots de passe et comptes", "Y a-t-il une double authentification pour les administrateurs ? Des mots de passe par défaut ?", "III. Authentifier et contrôler les accès"),
+    ("Droits d'accès", "Qui peut lire ou modifier quoi ? Les comptes des personnes parties sont-ils fermés ?", "III. Authentifier et contrôler les accès"),
+    ("Postes de travail", "Ont-ils un antivirus, un disque chiffré, des mises à jour automatiques ?", "IV. Sécuriser les postes"),
+    ("Pare-feu et séparation du réseau", "Un poste infecté peut-il atteindre les serveurs et les sauvegardes ?", "V. Sécuriser le réseau"),
+    ("Accès d'administration", "Les consoles sont-elles visibles seulement depuis un réseau réservé ?", "VI. Sécuriser l'administration"),
+    ("Mises à jour", "Tous les logiciels sont-ils suivis ? CryptoCarto ne regarde que les paquets de cryptographie, là où un relevé existe.", "VIII. Maintenir le système d'information à jour"),
+    ("Sauvegardes", "Une copie est-elle hors ligne ? La restauration a-t-elle été essayée ?", "IX. Superviser, auditer, réagir"),
+    ("Journaux et alertes", "Qui est prévenu en cas d'attaque, et que fait cette personne ?", "IX. Superviser, auditer, réagir"),
+    ("Failles des applications", "Les sites et logiciels métier ont-ils été testés ? CryptoCarto lit le chiffrement, pas l'application derrière.", None),
+    ("Chiffrement non vu", "Messagerie en STARTTLS, VPN, bases de données, certificats annulés par leur autorité : à contrôler autrement.", None),
+)
+
+
 def solution(r, code):
     """Solution d'un problème, écrite pour ce service : les commandes sont prêtes à copier."""
     faire, commande, attendu, source = SOLUTIONS[code]
@@ -218,7 +272,8 @@ def solution(r, code):
     attendu = attendu.replace("{nom}", r.get("nom") or r["hote"])
     for repere, valeur in r.get("maj", {}).get("reperes", {}).items():
         faire, commande, attendu = (t.replace(repere, valeur) for t in (faire, commande, attendu))
-    return {"faire": faire, "commande": commande, "attendu": attendu,
+    titre, pourquoi = ACTIONS[code]
+    return {"titre": titre, "pourquoi": pourquoi, "faire": faire, "commande": commande, "attendu": attendu,
             "source": source[0] if source else None, "lien": source[1] if source else None}
 
 
@@ -316,6 +371,12 @@ def lire_cibles(chemin):
             cibles.append({"type": morceaux[0], "hote": morceaux[1], "port": int(morceaux[2]),
                            **lire_options(morceaux[3] if len(morceaux) > 3 else "", numero)})
     return cibles
+
+
+def lire_contexte(chemin):
+    """Lignes écrites par inventaire.py en tête du fichier de cibles : entreprise, accord écrit, recherche faite."""
+    with open(chemin, encoding="utf-8") as f:
+        return dict(m.groups() for m in (re.match(r"# (Entreprise|Accord écrit|Recherche) : (.+)", ligne.strip()) for ligne in f) if m)
 
 
 def lancer(commande, entree=""):
@@ -1157,6 +1218,63 @@ def section_priorites(resultats):
             f'<th>Importance</th><th>Problème le plus grave</th></tr></thead><tbody>{"".join(lignes)}</tbody></table></div>')
 
 
+def plan_d_action(resultats):
+    """Une action par problème et par solution, avec tous les serveurs concernés : on la fait une fois pour tous.
+    La plus urgente en premier ; à égalité, la plus grave, puis celle qui règle le plus de serveurs."""
+    actions = {}
+    for r in resultats:
+        for niveau, texte, sol in a_corriger(r):
+            a = actions.setdefault((sol["titre"], niveau, sol["faire"]), {"niveau": niveau, "sol": sol, "services": []})
+            a["services"].append((priorite(niveau, r.get("importance")), r, texte, sol))
+    for a in actions.values():
+        a["services"].sort(key=lambda s: s[0] or 9)
+        a["priorite"] = a["services"][0][0]
+    return sorted(actions.values(), key=lambda a: (a["priorite"] or 9, NIVEAUX.index(a["niveau"] or "ÉLEVÉ"), -len(a["services"])))
+
+
+PERIODES = {1: "À faire en premier (priorité 1)", 2: "Ensuite (priorité 2)", 3: "Puis (priorité 3)", 4: "Quand le reste est fait (priorité 4)",
+            None: "À prévoir, sans urgence"}
+
+
+def section_plan(plan):
+    e, page, periode = html.escape, [], 0
+    for rang, a in enumerate(plan, 1):
+        if a["priorite"] != periode:
+            periode = a["priorite"]
+            page.append(f'<li class="periode"><h3>{PERIODES[periode]}</h3></li>')
+        sol, niveau, n = a["sol"], a["niveau"], len(a["services"])
+        filtre, couleur = (f' data-niv="{niveau}"', COULEURS[niveau]) if niveau else ("", "#4a5568")
+        serveurs = "".join(
+            f'<li><strong>{e(r["type"].upper())} {e(r["hote"])}:{r["port"]}</strong>{e(" (" + r["responsable"] + ")") if r.get("responsable") else ""}'
+            f'{f", priorité {p}" if p and p != a["priorite"] else ""} : {e(texte)}<br><code>{e(s["commande"])}</code><br>Attendu : {e(s["attendu"])}</li>'
+            for p, r, texte, s in a["services"])
+        source = f'<dt>Source</dt><dd><a href="{e(sol["lien"])}">{e(sol["source"])}</a></dd>' if sol["lien"] else ""
+        page.append(
+            f'<li id="action-{rang}"{filtre}><h4>{rang}. {e(sol["titre"])} <span class="niv" style="background:{couleur}">{niveau or "NON VÉRIFIÉ"}</span></h4>'
+            f'<dl class="solution"><dt>Pourquoi</dt><dd>{e(sol["pourquoi"])}</dd><dt>À faire</dt><dd>{e(sol["faire"])}</dd>{source}'
+            f'<dt>Où, et comment vérifier</dt><dd><details{" open" if n <= 3 else ""}><summary>{n} service{"s" if n > 1 else ""}</summary>'
+            f'<ul class="serveurs">{serveurs}</ul></details></dd></dl></li>')
+    return "".join(page) or "<li>Aucune action nécessaire.</li>"
+
+
+def premieres_actions(plan):
+    urgentes = [(rang, a) for rang, a in enumerate(plan, 1) if a["priorite"]][:3]
+    if not urgentes:
+        return "<p>Rien d'urgent dans ce que CryptoCarto contrôle.</p>"
+    lignes = "".join(f'<li><a href="#action-{rang}"><strong>{html.escape(a["sol"]["titre"])}</strong></a> sur {len(a["services"])} '
+                     f'service{"s" if len(a["services"]) > 1 else ""}. {html.escape(a["sol"]["pourquoi"])}</li>' for rang, a in urgentes)
+    return f'<p>Les premières actions, à lire dans l\'ordre :</p><ol class="premieres">{lignes}</ol>'
+
+
+def section_hors_champ():
+    e = html.escape
+    lignes = "".join(f"<tr><td><strong>{e(sujet)}</strong></td><td>{e(question)}</td><td>{e(chapitre or 'hors du guide')}</td></tr>"
+                     for sujet, question, chapitre in HORS_CHAMP)
+    return ('<p>CryptoCarto contrôle seulement le chiffrement des services listés. Une bonne note ici ne veut pas dire que l\'entreprise est bien protégée. '
+            f'Le <a href="{ANSSI_HYGIENE}">guide d\'hygiène informatique de l\'ANSSI</a> (42 mesures) aide à contrôler le reste.</p>'
+            f'<div class="defile"><table class="echeances"><thead><tr><th>Sujet</th><th>Question à se poser</th><th>Chapitre du guide</th></tr></thead><tbody>{lignes}</tbody></table></div>')
+
+
 # ----------------------------------------------------------------------
 # Rapport HTML : tableau de bord autonome (aucune ressource externe, fonctionne hors ligne)
 # ----------------------------------------------------------------------
@@ -1304,7 +1422,7 @@ def tableau_de_bord(resultats, compteurs):
             f'<section class="widget large"><h3>Note par service (sur 100)</h3>{"".join(barres)}</section>')
 
 
-def produire_rapport(resultats, chemin):
+def produire_rapport(resultats, chemin, contexte=None):
     e = html.escape
     compteurs = {n: 0 for n in NIVEAUX}
     for r in resultats:
@@ -1319,20 +1437,8 @@ def produire_rapport(resultats, chemin):
         f'<span class="nombre">{compteurs[n]}</span><span class="libelle">{n}</span></button>'
         for n in NIVEAUX)
 
-    # Plan d'action : tous les problèmes et leur solution, par priorité, puis du plus grave au moins grave
-    actions = []
-    problemes = [(priorite(n, r.get("importance")), n, texte, sol, r) for r in resultats for n, texte, sol in a_corriger(r)]
-    problemes.sort(key=lambda x: (x[0] or 9, NIVEAUX.index(x[1] or "ÉLEVÉ")))
-    for p, n, texte, sol, r in problemes:
-        filtre, couleur = (f' data-niv="{n}"', COULEURS[n]) if n else ("", "#4a5568")
-        source = (f'<dt>Source</dt><dd><a href="{e(sol["lien"])}">{e(sol["source"])}</a></dd>' if sol["lien"] else "")
-        actions.append(
-            f'<li{filtre}><span class="niv" style="background:{couleur}">{n or "NON VÉRIFIÉ"}</span> '
-            f'<strong>{f"Priorité {p}, " if p else ""}{e(r["type"].upper())} {e(r["hote"])}:{r["port"]}</strong>'
-            f'{e(" (" + r["responsable"] + ")") if r.get("responsable") else ""} : {e(texte)}'
-            f'<dl class="solution"><dt>À faire</dt><dd>{e(sol["faire"])}</dd>'
-            f'<dt>Vérifier</dt><dd><code>{e(sol["commande"])}</code><br>Attendu : {e(sol["attendu"])}</dd>{source}</dl></li>')
-    plan = "".join(actions) or "<li>Aucune action nécessaire.</li>"
+    plan = plan_d_action(resultats)
+    accord = "".join(f"<p>{e(cle)} : {e(valeur)}</p>" for cle, valeur in (contexte or {}).items() if valeur)
 
     # Une carte par service analysé
     cartes = []
@@ -1395,6 +1501,8 @@ dl{{display:grid;grid-template-columns:max-content 1fr;gap:4px 14px;margin:0 0 1
 dt{{color:#4a5260;font-weight:600}} dd{{margin:0;word-break:break-word}}
 ul.constats,ul.plan{{list-style:none;padding:0;margin:0}} ul.constats li,ul.plan li{{margin:.5em 0}}
 dl.solution{{margin:8px 0 18px;padding:10px 14px;background:#f4f3ef;border-radius:8px}}
+.plan h3{{margin:22px 0 4px;border-bottom:2px solid #ddd8cc;padding-bottom:4px}} .plan h4{{margin:0;font-size:1em}}
+.premieres li{{margin:.4em 0}} summary{{cursor:pointer;font-weight:600}} ul.serveurs{{padding-left:18px;margin:6px 0}}
 code{{font-size:.95em;word-break:break-all;user-select:all}}
 .niv{{color:#fff;padding:2px 8px;border-radius:4px;font-size:.78em;font-weight:700;white-space:nowrap}}
 .err{{color:#9b1c1c}} .cache{{display:none!important}}
@@ -1421,13 +1529,14 @@ footer{{margin:32px 0 8px;font-size:.85em;color:#4a5260}}
 header{{-webkit-print-color-adjust:exact;print-color-adjust:exact}} .kpi,.pastille,.barre-plein,.niv,.lettre{{-webkit-print-color-adjust:exact;print-color-adjust:exact}}}}
 </style></head><body><main>
 <header>{ICONES["bouclier"]}<div><h1>Inventaire cryptographique</h1>
-<p>Analyse du {date} · {len(resultats)} service(s) · CryptoCarto {VERSION}</p></div>
+<p>Analyse du {date} · {len(resultats)} service(s) · CryptoCarto {VERSION}</p>{accord}</div>
 <div class="note"><div class="lettre" style="background:{couleur_note}">{lettre}</div>
 <div><strong>Note globale : {note}/100</strong><br><span class="aide">moyenne des services, chacun noté sur 100</span></div></div></header>
 <h2>Tableau de bord</h2>{tableau_de_bord(resultats, compteurs)}
-<h2>Par où commencer</h2><section class="bloc">{section_priorites(resultats)}
+<h2>Par où commencer</h2><section class="bloc">{premieres_actions(plan)}{section_priorites(resultats)}
 <p class="aide">La priorité va de 1 à 4 : la gravité du problème, puis l'importance du serveur. Un problème critique sur un serveur important
-passe en premier. L'importance et le responsable se notent dans le fichier de cibles ; sans importance, le serveur compte comme « normale ».</p></section>
+passe en premier. L'importance et le responsable se notent dans le fichier de cibles ; sans importance, le serveur compte comme « normale ».
+Ce rapport parle seulement du chiffrement : voir <a href="#hors-champ">ce que CryptoCarto ne voit pas</a>.</p></section>
 <h2>Mises à jour</h2><section class="bloc">{section_mises_a_jour(resultats)}
 <p class="aide">Lues dans le relevé fait sur chaque serveur par releve_maj.py. « À JOUR » concerne les paquets de cryptographie
 fournis par le système (OpenSSL, OpenSSH, serveurs web et de messagerie), pas un logiciel installé autrement ni dans un conteneur.</p></section>
@@ -1442,7 +1551,8 @@ accepté quand il est combiné à ML-KEM. Pour un service hybride, l'échange cl
 <p class="aide">Cliquez sur un niveau pour n'afficher que ces constats. Cliquez à nouveau pour tout réafficher.</p>
 <h2>Plan d'action, par priorité</h2><section class="bloc">
 <p>CryptoCarto conseille et ne modifie aucun serveur. Avant une correction : garder une copie de la configuration et essayer
-d'abord sur un serveur de test. Les commandes de vérification demandent OpenSSL 3.5 ou plus.</p><ul class="plan">{plan}</ul></section>
+d'abord sur un serveur de test. Les commandes de vérification demandent OpenSSL 3.5 ou plus.</p><ul class="plan">{section_plan(plan)}</ul></section>
+<h2 id="hors-champ">Ce que CryptoCarto ne voit pas</h2><section class="bloc">{section_hors_champ()}</section>
 <h2>Détail par service</h2><div class="cartes">{''.join(cartes)}</div>
 <footer>Rapport généré localement par CryptoCarto. Analyse limitée aux services listés et autorisés par le client.
 Les constats « FAIBLE » concernent la menace quantique à venir et relèvent de la planification, pas de l'urgence.</footer>
@@ -1457,6 +1567,7 @@ document.querySelectorAll(".tuile").forEach(function (b) {{
       c.classList.toggle("cache", filtre !== null && c.dataset.niveaux.split(" ").indexOf(filtre) === -1); }});
   }});
 }});
+window.addEventListener("beforeprint", function () {{ document.querySelectorAll("details").forEach(function (d) {{ d.open = true; }}); }});
 </script></body></html>"""
     with open(chemin, "w", encoding="utf-8") as f:
         f.write(page)
@@ -1476,30 +1587,37 @@ def analyser(cible, places):
     return {**resultat, **commun}
 
 
-def analyser_tout(cibles):
-    """Analyse plusieurs services à la fois. Les résultats gardent l'ordre du fichier de cibles."""
+def analyser_tout(cibles, suivi=None):
+    """Analyse plusieurs services à la fois. Les résultats gardent l'ordre du fichier de cibles.
+    suivi : fonction appelée avec le nombre de services terminés (utile à inventaire.py)."""
     places = {c["hote"]: threading.Semaphore(PAR_ADRESSE) for c in cibles}
     with concurrent.futures.ThreadPoolExecutor(SIMULTANES) as equipe:
         travaux = {equipe.submit(analyser, c, places): c for c in cibles}
         for fait, travail in enumerate(concurrent.futures.as_completed(travaux), 1):
             c = travaux[travail]
             print(f"[{fait}/{len(cibles)}] {c['type'].upper()} {c['hote']}:{c['port']}", flush=True)
+            if suivi:
+                suivi(fait)
         return [t.result() for t in travaux]
+
+
+def ecrire_resultats(resultats, contexte=None):
+    """Écrit cbom.json, rapport.html et alertes.json dans le dossier courant. Renvoie le contenu de alertes.json."""
+    ajouter_mises_a_jour(resultats)
+    with open("cbom.json", "w", encoding="utf-8") as f:
+        json.dump(produire_cbom(resultats), f, indent=2, ensure_ascii=False)
+    produire_rapport(resultats, "rapport.html", contexte)
+    alertes = produire_alertes(resultats)
+    with open("alertes.json", "w", encoding="utf-8") as f:
+        json.dump(alertes, f, indent=2, ensure_ascii=False)
+    return alertes
 
 
 def main():
     if len(sys.argv) != 2:
         print("Usage : python3 cryptocarto.py cibles.txt")
         sys.exit(1)
-    resultats = analyser_tout(lire_cibles(sys.argv[1]))
-    ajouter_mises_a_jour(resultats)
-
-    with open("cbom.json", "w", encoding="utf-8") as f:
-        json.dump(produire_cbom(resultats), f, indent=2, ensure_ascii=False)
-    produire_rapport(resultats, "rapport.html")
-    alertes = produire_alertes(resultats)
-    with open("alertes.json", "w", encoding="utf-8") as f:
-        json.dump(alertes, f, indent=2, ensure_ascii=False)
+    alertes = ecrire_resultats(analyser_tout(lire_cibles(sys.argv[1])), lire_contexte(sys.argv[1]))
 
     for a in alertes["alertes"]:
         print(f"  [{a['etat']}] {a['service']} : fin le {date_fr(a['expire_le'])}")
