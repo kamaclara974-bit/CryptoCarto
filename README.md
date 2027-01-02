@@ -5,7 +5,9 @@ Cryptographic inventory (CBOM) of a network, focused on post-quantum readiness.
 ![Dashboard](apercu_tableau_de_bord.png)
 
 ## Features
-- Scans TLS services: protocol version, cipher suite, key exchange, certificate (key algorithm, key size, signature, expiry), and legacy versions still accepted (TLS 1.0 / 1.1).
+- Scans TLS services: protocol version, cipher suite, key exchange, certificate (key algorithm, key size, signature, expiry), and legacy versions still accepted (TLS 1.0 / 1.1). Servers limited to TLS 1.0 or 1.1 are analysed too.
+- Checks that the certificate carries the expected name and leads to a known authority, see [Certificate trust](#certificate-trust).
+- Scans up to 16 services at the same time, and at most 4 on the same address.
 - Scans SSH services: host keys and their size, key exchange and signature algorithms announced by the server, post-quantum support (mlkem768x25519-sha256, sntrup761x25519).
 - Detects the X25519MLKEM768 hybrid post-quantum key exchange.
 - Reports post-quantum certificates (ML-DSA, SLH-DSA) separately from key exchange. A certificate counts only if both its key and its signature are post-quantum.
@@ -37,6 +39,8 @@ Optional settings can follow, in any order:
 - `responsable`: the team in charge. Prefer a team to a person's name: this text also goes into the exports.
 - `machine`: the name of the update report of this server, see [Available updates](#available-updates).
 
+- `nom`: the name expected in the certificate, useful when the service is listed by IP address, see [Certificate trust](#certificate-trust).
+
 A typing mistake is reported on screen, and the service is still scanned.
 
 ## Priorities
@@ -48,6 +52,20 @@ A typing mistake is reported on screen, and the service is still scanned.
 | `FAIBLE` or `OK` | none | none | none |
 
 A score below 25, 50 or 75 counts as `CRITIQUE`, `ÉLEVÉ` or `MOYEN` when it is worse than the most serious finding.
+
+## Certificate trust
+| Problem found | Finding |
+|---|---|
+| the expected name is not in the certificate (SAN field) | `ÉLEVÉ` |
+| an authority of the chain has expired | `ÉLEVÉ` |
+| self-signed certificate | `MOYEN` |
+| unknown authority, or intermediate certificate not sent by the server | `MOYEN` |
+| certificate not meant for a server | `MOYEN` |
+
+- **Name.** The name checked is the one in the targets file. For a service listed by IP address, add `nom=www.example.com`: this name is also announced to the server (SNI). Without it, the name is checked only if the certificate lists IP addresses; otherwise the report says "non contrôlé".
+- **Internal authorities.** Put the root certificates of your company, in PEM format, in a file named `autorites.pem` next to `cryptocarto.py`. A self-signed certificate that you know and accept can go there too: it is no longer reported, until it is replaced by another one.
+- Public authorities come from the scanning machine (package `ca-certificates`). If none is installed, an unknown authority is not reported: the report says "non contrôlée".
+- Revocation (CRL, OCSP) is not checked.
 
 ## Algorithm calendar
 Key exchange and signature are judged separately: a recorded key exchange can be decrypted later, while a signature only has to hold at the time of the connection.
@@ -127,7 +145,7 @@ Meaning of `post_quantique`:
 - It covers key exchange only (ML-KEM in TLS and SSH, or sntrup761 in SSH), not the certificate.
 - `null` is not a `NON`: the service was unreachable, or the test could not be done (OpenSSL older than 3.5 on the scanning machine, or SSH algorithm list not read).
 
-The five solution fields were added in version 1.9, `importance`, `responsable` and `priorite` in version 1.10, and `mises_a_jour` and `maj_detail` in version 1.11. If a database stores this list, add the columns before upgrading. Version 1.12 adds no field, but a service with a P-256, Ed25519 or RSA 2048 key goes from `FAIBLE` to `MOYEN`.
+The five solution fields were added in version 1.9, `importance`, `responsable` and `priorite` in version 1.10, and `mises_a_jour` and `maj_detail` in version 1.11. If a database stores this list, add the columns before upgrading. Version 1.12 adds no field, but a service with a P-256, Ed25519 or RSA 2048 key goes from `FAIBLE` to `MOYEN`. Version 1.13 adds no field either, but new problems can appear (name, authority), and a server limited to TLS 1.0 or 1.1 goes from `NON VÉRIFIÉ` to `CRITIQUE`.
 
 ## Testing method
 Each feature was validated in a lab against a deliberately weak server and a hardened one, then checked in Wireshark (TLS Server Hello, SSH KEXINIT messages).

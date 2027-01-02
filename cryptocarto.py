@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-CryptoCarto - version 1.12
+CryptoCarto - version 1.13
 Inventaire cryptographique (CBOM) d'un réseau, orienté post-quantique.
 
 Auteur : Kami
@@ -10,14 +10,18 @@ Usage  : python3 cryptocarto.py cibles.txt
 Dépendances : Python 3, OpenSSL 3.5 ou plus (Debian 13), client OpenSSH.
 """
 
+import concurrent.futures
 import datetime
 import html
+import ipaddress
 import json
 import os
 import re
-import ssl
+import socket
 import subprocess
 import sys
+import tempfile
+import threading
 import uuid
 
 # Groupes d'échange de clés TLS post-quantiques (hybrides) connus
@@ -32,9 +36,19 @@ KEX_SSH_PQ = ("mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x2551
 # Signatures post-quantiques : la clé du certificat ET la signature de l'autorité doivent en faire partie
 SIGNATURES_PQ = ("ml-dsa", "mldsa", "slh-dsa")
 
-DELAI = 10  # secondes avant d'abandonner une connexion
+DELAI = 10  # secondes avant d'abandonner une commande
+DELAI_CONNEXION = 5  # secondes avant de dire qu'un serveur ne répond pas
 
-VERSION = "1.12"
+# Services analysés en même temps : au total, et au plus sur une même adresse, pour ne pas la gêner
+SIMULTANES, PAR_ADRESSE = 16, 4
+
+# Réglages d'un vieux client, pour reconnaître un serveur qui refuse une connexion moderne
+VIEUX_CLIENT = ("-legacy_server_connect", "-cipher", "DEFAULT:@SECLEVEL=0")
+
+# Facultatif : autorités internes de l'entreprise et certificats auto-signés qu'elle a approuvés, au format PEM
+AUTORITES = "autorites.pem"
+
+VERSION = "1.13"
 
 # Seuils d'alerte des certificats. On prend le plus petit des deux : un nombre de jours fixe,
 # ou une part de la durée de vie. Un certificat de 47 jours n'est donc pas en alerte trop tôt.
@@ -59,6 +73,8 @@ ANSSI_AVIS = ("ANSSI, avis du 18/12/2026 sur les courbes elliptiques et la trans
 NIST_PQC = ("NIST, calendrier de transition des algorithmes (30/12/2026)",
             "https://csrc.nist.gov/projects/crypto-transitions/timelines")
 RFC_TLS = ("RFC 8996, abandon de TLS 1.0 et 1.1", "https://www.rfc-editor.org/info/rfc8996")
+RFC_NOMS = ("RFC 9525, vérification du nom d'un service TLS", "https://www.rfc-editor.org/info/rfc9525")
+RFC_CHAINE = ("RFC 5280, validation d'une chaîne de certificats", "https://www.rfc-editor.org/info/rfc5280")
 TLSREF = ("TLSRef, configuration TLS des serveurs (suite du guide de Mozilla)",
           "https://docs.tlsref.org/server-side-tls.html")
 CABF = ("CA/Browser Forum, durée des certificats publics (SC-081v3)",
@@ -88,8 +104,12 @@ RENOUVELER = ("Renouveler le certificat, l'installer, puis recharger le service.
 SOLUTIONS = {
     "tls_injoignable": (
         "Vérifier que le serveur est allumé, que le port est le bon et qu'aucun pare-feu ne bloque le scanner. "
-        "Si tout est normal, le serveur n'accepte peut-être que TLS 1.0 ou 1.1 : le mettre à jour.",
+        "S'ils sont bons, vérifier que ce port parle TLS dès la connexion.",
         "openssl s_client -connect {cible} -brief </dev/null", "une ligne « Protocol version »", None),
+    "tls_reglage_faible": (
+        "Chercher ce que le serveur a de trop faible : une clé RSA ou DH de moins de 2048 bits, une signature en SHA-1, ou un logiciel "
+        "très ancien. Mettre le logiciel à jour, puis remplacer la clé ou les paramètres DH en cause.",
+        "openssl s_client -connect {cible} -brief </dev/null", "une ligne « Protocol version », sans erreur", TLSREF),
     "tls_sans_pq": (
         "Passer à OpenSSL 3.5 ou plus (fourni par Debian 13) et activer TLS 1.3. Si c'est déjà fait, chercher dans la "
         "configuration une liste de groupes qui retire ML-KEM : ssl_ecdh_curve sous nginx, SSLOpenSSLConfCmd sous Apache. "
@@ -119,6 +139,25 @@ SOLUTIONS = {
         "post-quantiques ne sont pas encore mûrs, selon l'ANSSI. Noter ce certificat dans le plan de migration et automatiser "
         "son renouvellement : le jour venu, le passage à ML-DSA sera plus simple.",
         LIRE_CERTIFICAT + "-text | grep 'Algorithm'", "ML-DSA, une fois la migration faite", NIST_PQC),
+    "cert_nom": (
+        "Demander un certificat qui contient ce nom dans son champ SAN (Subject Alternative Name), ou se connecter avec un nom "
+        "qui y figure déjà. Si le nom attendu est faux dans le fichier de cibles, corriger l'option nom=.",
+        LIRE_CERTIFICAT + "-ext subjectAltName", "le nom « {nom} » dans la liste", RFC_NOMS),
+    "cert_autosigne": (
+        "Demander un certificat à l'autorité interne de l'entreprise, ou à une autorité publique (Let's Encrypt par exemple). "
+        "Si ce certificat est connu et voulu, l'ajouter au fichier autorites.pem, à côté de cryptocarto.py : il ne sera plus signalé.",
+        LIRE_CERTIFICAT + "-subject -issuer", "deux noms différents", RFC_CHAINE),
+    "cert_chaine": (
+        "Si l'autorité est publique, installer le certificat avec ses intermédiaires : fullchain.pem avec certbot. "
+        "Si c'est une autorité interne, ajouter son certificat racine au fichier autorites.pem, à côté de cryptocarto.py.",
+        "openssl s_client -connect {cible} -CAfile autorites.pem </dev/null 2>/dev/null | grep 'Verify return code'",
+        "« 0 (ok) » (sans autorité interne, retirer « -CAfile autorites.pem »)", RFC_CHAINE),
+    "cert_autorite_expiree": (
+        "Installer les certificats intermédiaires à jour fournis par l'autorité (fullchain.pem avec certbot), puis recharger le service.",
+        "openssl s_client -connect {cible} </dev/null 2>/dev/null | grep 'Verify return code'", "« 0 (ok) »", RFC_CHAINE),
+    "cert_usage": (
+        "Demander un certificat prévu pour un serveur : usage « TLS Web Server Authentication », et pas un certificat d'autorité ou de client.",
+        LIRE_CERTIFICAT + "-ext extendedKeyUsage", "« TLS Web Server Authentication »", RFC_CHAINE),
     "cert_a_renouveler": (RENOUVELER, LIRE_CERTIFICAT + "-enddate", "une date « notAfter » plus lointaine", CABF),
     "cert_pas_encore_valide": (
         "Vérifier d'abord la date et l'heure du serveur et de la machine de scan. Si elles sont justes, remettre l'ancien "
@@ -173,8 +212,10 @@ SOLUTIONS = {
 def solution(r, code):
     """Solution d'un problème, écrite pour ce service : les commandes sont prêtes à copier."""
     faire, commande, attendu, source = SOLUTIONS[code]
-    for repere, valeur in (("{cible}", f"{r['hote']}:{r['port']}"), ("{hote}", r["hote"]), ("{port}", str(r["port"]))):
+    cible = f"{r['hote']}:{r['port']}" + (f" -servername {r['nom']}" if r.get("nom") else "")
+    for repere, valeur in (("{cible}", cible), ("{hote}", r["hote"]), ("{port}", str(r["port"]))):
         commande = commande.replace(repere, valeur)
+    attendu = attendu.replace("{nom}", r.get("nom") or r["hote"])
     for repere, valeur in r.get("maj", {}).get("reperes", {}).items():
         faire, commande, attendu = (t.replace(repere, valeur) for t in (faire, commande, attendu))
     return {"faire": faire, "commande": commande, "attendu": attendu,
@@ -238,7 +279,7 @@ IMPORTANCES = ("haute", "normale", "basse")
 def lire_options(texte, numero):
     """Fin d'une ligne de cible, facultative : importance=haute responsable=Équipe réseau.
     Une faute de frappe est signalée, mais le service est analysé quand même : il ne doit pas disparaître du rapport."""
-    options = {"importance": None, "responsable": None, "machine": None}
+    options = {"importance": None, "responsable": None, "machine": None, "nom": None}
     for morceau in re.split(r"\s+(?=[^\s=]+\s*=)", texte.strip()):
         cle, egal, valeur = (x.strip() for x in morceau.partition("="))
         if not morceau:
@@ -249,14 +290,18 @@ def lire_options(texte, numero):
             options["responsable"] = valeur
         elif cle.lower() == "machine" and re.fullmatch(r"[A-Za-z0-9][\w.-]*", valeur):
             options["machine"] = valeur
+        elif cle.lower() == "nom" and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]*", valeur):
+            options["nom"] = valeur
         else:
             print(f"Ligne {numero} : « {morceau} » non compris, le service est analysé quand même "
-                  f"(attendu : importance={'|'.join(IMPORTANCES)}, responsable=nom de l'équipe ou machine=nom du relevé)")
+                  f"(attendu : importance={'|'.join(IMPORTANCES)}, responsable=nom de l'équipe, machine=nom du relevé "
+                  "ou nom=nom attendu dans le certificat)")
     return options
 
 
 def lire_cibles(chemin):
-    """Chaque ligne : type hôte port, puis au besoin l'importance, le responsable et la machine (nom du relevé des mises à jour).
+    """Chaque ligne : type hôte port, puis au besoin l'importance, le responsable, la machine (nom du relevé des mises à jour)
+    et le nom attendu dans le certificat, utile quand l'hôte est une adresse IP.
     Ex. : tls 10.10.10.1 443 importance=haute responsable=Équipe réseau machine=srv-web"""
     cibles = []
     with open(chemin, encoding="utf-8") as f:
@@ -276,7 +321,7 @@ def lire_cibles(chemin):
 def lancer(commande, entree=""):
     """Lance une commande système et renvoie sa sortie (stdout + stderr)."""
     try:
-        r = subprocess.run(commande, input=entree, capture_output=True, text=True, timeout=DELAI)
+        r = subprocess.run(commande, input=entree, capture_output=True, text=True, errors="replace", timeout=DELAI)
         return r.stdout + r.stderr
     except subprocess.TimeoutExpired:
         return "ERREUR: délai dépassé"
@@ -284,14 +329,33 @@ def lancer(commande, entree=""):
         return f"ERREUR: commande introuvable ({commande[0]})"
 
 
+def joindre(hote, port):
+    """Ouvre une simple connexion au port. Renvoie None si elle marche, sinon la raison : inutile d'aller plus loin."""
+    try:
+        socket.create_connection((hote, port), timeout=DELAI_CONNEXION).close()
+    except socket.gaierror:
+        return "Nom de serveur introuvable"
+    except ConnectionRefusedError:
+        return "Connexion refusée : aucun service n'écoute sur ce port"
+    except (OSError, UnicodeError):
+        return "Aucune réponse du serveur"
+
+
 # ----------------------------------------------------------------------
 # Analyse TLS
 # ----------------------------------------------------------------------
-def tester_tls(hote, port, groupes):
-    """Négocie une connexion TLS en proposant les groupes donnés."""
-    commande = ["openssl", "s_client", "-connect", f"{hote}:{port}",
-                "-servername", hote, "-brief", "-groups", groupes]
-    return lancer(commande)
+def est_adresse_ip(hote):
+    try:
+        return bool(ipaddress.ip_address(hote))
+    except ValueError:
+        return False
+
+
+def client_tls(hote, port, nom, options, entree=""):
+    """Lance openssl s_client avec le nom annoncé au serveur (SNI). Une adresse IP ne s'annonce pas."""
+    nom = nom or hote
+    sni = ["-noservername"] if est_adresse_ip(nom) else ["-servername", nom]
+    return lancer(["openssl", "s_client", "-connect", f"{hote}:{port}", *sni, *options], entree)
 
 
 def lire_groupe(sortie):
@@ -309,16 +373,14 @@ def lire_groupe(sortie):
     return COURBES.get(nom.lower(), (nom or None, bits))
 
 
-def versions_obsoletes_acceptees(hote, port):
+def versions_obsoletes_acceptees(hote, port, nom):
     """Se présente comme un vieux client (TLS 1.0, puis TLS 1.1) et regarde si le serveur accepte.
     SECLEVEL=0 est nécessaire : sans lui, OpenSSL 3 refuse lui-même ces vieilles versions."""
     acceptees = []
-    for option, nom in (("-tls1", "TLSv1"), ("-tls1_1", "TLSv1.1")):
-        sortie = lancer(["openssl", "s_client", "-connect", f"{hote}:{port}", "-servername", hote,
-                         "-brief", option, "-cipher", "DEFAULT:@SECLEVEL=0"])
-        version = chercher(r"Protocol version:\s*(.+)$", sortie)
-        if version == nom:
-            acceptees.append(nom)
+    for option, version in (("-tls1", "TLSv1"), ("-tls1_1", "TLSv1.1")):
+        sortie = client_tls(hote, port, nom, ["-brief", option, *VIEUX_CLIENT])
+        if chercher(r"Protocol version:\s*(.+)$", sortie) == version:
+            acceptees.append(version)
     return acceptees
 
 
@@ -380,19 +442,75 @@ def cle_certificat(cert):
     return COURBES.get(algo.lower(), (algo, taille))
 
 
-def analyser_certificat(hote, port):
-    """Récupère le certificat du serveur et le décode avec OpenSSL."""
+def magasin_vide():
+    """Vrai si cette machine n'a aucune autorité publique installée (paquet ca-certificates) : on ne peut alors rien conclure."""
+    dossier = chercher(r'OPENSSLDIR:\s*"(.+)"', lancer(["openssl", "version", "-d"])) or ""
     try:
-        pem = ssl.get_server_certificate((hote, port), timeout=DELAI)
-    except Exception as e:
-        return {"erreur": str(e)}
+        return not os.path.exists(os.path.join(dossier, "cert.pem")) and not os.listdir(os.path.join(dossier, "certs"))
+    except OSError:
+        return True
+
+
+def controler_chaine(pems):
+    """Le certificat mène-t-il à une autorité connue de cette machine, ou déclarée dans autorites.pem ?
+    Renvoie (code de solution, texte), (None, "reconnue") si tout va bien, ou (None, "non contrôlée…") si on ne peut pas conclure.
+    Les dates du certificat lui-même sont jugées ailleurs, d'où -no_check_time."""
+    with tempfile.NamedTemporaryFile("w", suffix=".pem") as envoyes:
+        envoyes.write("\n".join(pems))
+        envoyes.flush()
+        commande = ["openssl", "verify", "-auth_level", "0", "-partial_chain", "-purpose", "sslserver", "-untrusted", envoyes.name]
+        if os.path.exists(AUTORITES):
+            commande += ["-CAfile", AUTORITES]
+        sortie = lancer(commande + ["-no_check_time"], pems[0])
+        if "stdin: OK" in sortie:
+            # Chaîne bonne : reste à voir si une autorité intermédiaire a expiré
+            expiree = re.search(r"error 10 at [1-9]\d* depth", lancer(commande, pems[0]))
+            return ("cert_autorite_expiree", "une autorité de la chaîne a expiré") if expiree else (None, "reconnue")
+    erreur = re.search(r"error (\d+) at (\d+) depth", sortie)
+    if not erreur:
+        return None, "non contrôlée (réponse d'OpenSSL illisible)"
+    code, rang = int(erreur.group(1)), int(erreur.group(2))
+    if code == 18:
+        return "cert_autosigne", "certificat auto-signé, aucune autorité ne garantit son identité"
+    if code in (19, 20, 21) and magasin_vide():
+        return None, "non contrôlée (paquet ca-certificates absent de la machine de scan)"
+    if code in (20, 21) and rang == 0:
+        return "cert_chaine", "autorité inconnue, ou certificat intermédiaire que le serveur n'envoie pas"
+    if code in (2, 19, 20, 21):
+        return "cert_chaine", "autorité inconnue de la machine de scan"
+    if code == 26:
+        return "cert_usage", "certificat non prévu pour un serveur"
+    return "cert_chaine", "chaîne refusée par OpenSSL (" + (chercher(r"depth lookup:\s*(.+)$", sortie) or f"erreur {code}") + ")"
+
+
+def controler_nom(pem, texte, nom):
+    """Le nom utilisé pour se connecter est-il dans le certificat ? True, False, ou None si on ne connaît que l'adresse IP
+    et que le certificat ne parle pas d'adresses : il faut alors donner le nom attendu dans le fichier de cibles."""
+    ip = est_adresse_ip(nom)
+    if ip and "IP Address:" not in texte:
+        return None
+    if "X509v3 Subject Alternative Name" not in texte:
+        return False  # les clients actuels ne lisent plus l'ancien champ CN
+    return "does match certificate" in lancer(["openssl", "x509", "-noout", "-checkip" if ip else "-checkhost", nom], pem)
+
+
+def analyser_certificat(hote, port, nom, options):
+    """Récupère le certificat du serveur et sa chaîne, avec les réglages qui ont permis de se connecter, et les décode."""
+    sortie = client_tls(hote, port, nom, ["-showcerts", *options])
+    pems = re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", sortie, re.DOTALL)
+    if not pems:
+        return {"erreur": "le serveur n'a pas envoyé de certificat"}
+    pem = pems[0]
     texte = lancer(["openssl", "x509", "-noout", "-text", "-subject", "-issuer", "-startdate", "-enddate"], pem)
     debut = lire_date(chercher(r"^notBefore=(.+)$", texte))
     fin = lire_date(chercher(r"^notAfter=(.+)$", texte))
     if not fin:
         return {"erreur": "date de fin du certificat illisible"}
     maintenant = datetime.datetime.now(datetime.timezone.utc)
+    code_chaine, chaine = controler_chaine(pems)
     return {
+        "chaine": chaine, "code_chaine": code_chaine, "nom_ok": controler_nom(pem, texte, nom or hote),
+        "noms": ", ".join(re.findall(r"(?:DNS|IP Address):([^,\s]+)", chercher(r"Subject Alternative Name:.*\n\s*(.+)$", texte) or "")),
         "sujet": chercher(r"^subject=(.+)$", texte),
         "emetteur": chercher(r"^issuer=(.+)$", texte),
         "debut": debut.isoformat() if debut else None,
@@ -406,26 +524,36 @@ def analyser_certificat(hote, port):
     }
 
 
-def analyser_tls(hote, port):
+def analyser_tls(hote, port, nom_declare=None):
     resultat = {"type": "tls", "hote": hote, "port": port, "constats": []}
+    raison = joindre(hote, port)
+    if raison:
+        resultat["erreur"] = raison
+        return resultat
 
     # 1. On propose d'abord tous les échanges post-quantiques, puis du classique en secours.
     #    Si le serveur choisit le classique, c'est donc qu'il n'en accepte aucun autre.
-    sortie = tester_tls(hote, port, "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:" + GROUPES_CLASSIQUES)
-    if "ERREUR" in sortie or "Protocol version" not in sortie:
-        # OpenSSL trop ancien (pas de ML-KEM) ou serveur injoignable : on réessaie en classique
-        sortie = tester_tls(hote, port, GROUPES_CLASSIQUES)
-        resultat["pq_non_teste"] = True
-        resultat["note"] = "Test post-quantique impossible depuis cette machine (OpenSSL < 3.5 ?)"
+    #    En cas d'échec, on redevient un client de plus en plus ancien, jusqu'à TLS 1.0.
+    essais = (["-groups", "X25519MLKEM768:SecP256r1MLKEM768:SecP384r1MLKEM1024:" + GROUPES_CLASSIQUES],
+              ["-groups", GROUPES_CLASSIQUES], VIEUX_CLIENT, ("-tls1_1", *VIEUX_CLIENT), ("-tls1", *VIEUX_CLIENT))
+    for rang, options in enumerate(essais):
+        sortie = client_tls(hote, port, nom_declare, ["-brief", *options])
+        # Un serveur muet coûterait DELAI secondes par essai : on s'arrête au deuxième silence
+        if "Protocol version" in sortie or (rang and "délai dépassé" in sortie):
+            break
     if "Protocol version" not in sortie:
-        resultat["erreur"] = "Connexion TLS impossible"
+        resultat["erreur"] = "Connexion TLS impossible : le port répond, mais pas en TLS"
         return resultat
 
     resultat["version_tls"] = chercher(r"Protocol version:\s*(.+)$", sortie)
     resultat["suite"] = chercher(r"Ciphersuite:\s*(.+)$", sortie)
     resultat["groupe"], resultat["taille_groupe"] = lire_groupe(sortie)
-    resultat["certificat"] = analyser_certificat(hote, port)
-    resultat["versions_obsoletes"] = versions_obsoletes_acceptees(hote, port)
+    resultat["certificat"] = analyser_certificat(hote, port, nom_declare, options)
+    resultat["versions_obsoletes"] = versions_obsoletes_acceptees(hote, port, nom_declare)
+    if rang and resultat["version_tls"] == "TLSv1.3":
+        # ML-KEM demande TLS 1.3 : avec une version plus ancienne, la réponse est « non », sinon on ne sait pas
+        resultat["pq_non_teste"] = True
+        resultat["note"] = "Test post-quantique impossible depuis cette machine (OpenSSL < 3.5 ?)"
 
     # 2. Évaluation
     groupe = resultat["groupe"] or ""
@@ -444,8 +572,13 @@ def analyser_tls(hote, port):
     elif version == "TLSv1.2":
         resultat["constats"].append(("MOYEN", "TLS 1.2 : les groupes post-quantiques demandent TLS 1.3.", "tls_1_2"))
 
-    if resultat["versions_obsoletes"]:
-        resultat["constats"].append(("ÉLEVÉ", "Le serveur accepte encore " + ", ".join(resultat["versions_obsoletes"]) +
+    if rang > 1 and version in ("TLSv1.2", "TLSv1.3"):
+        resultat["constats"].append(("ÉLEVÉ", "Le serveur refuse une connexion aux réglages actuels : il a fallu baisser le niveau "
+                                     "de sécurité du client.", "tls_reglage_faible"))
+
+    autres = [v for v in resultat["versions_obsoletes"] if v != version]
+    if autres:
+        resultat["constats"].append(("ÉLEVÉ", "Le serveur accepte encore " + ", ".join(autres) +
                                      " : un attaquant peut forcer un repli vers ces versions abandonnées.",
                                      "tls_repli_obsolete"))
 
@@ -477,6 +610,13 @@ def analyser_tls(hote, port):
                 or est_signature_pq(cert.get("algo_signature")) else "Certificat classique"
             resultat["constats"].append((niveau_echeance("classique"), f"{debut} ({detail}) : vulnérable au quantique à terme, "
                                          f"à remplacer par du post-quantique avant le {jour(FIN_CLASSIQUE)} (calendrier du NIST).", "cert_classique"))
+        if cert["nom_ok"] is False:
+            resultat["constats"].append(("ÉLEVÉ", f"Le certificat n'est pas au nom de « {nom_declare or hote} » "
+                                         f"({'noms présents : ' + cert['noms'][:120] if cert['noms'] else 'aucun nom dans son champ SAN'}) : "
+                                         "les clients affichent une erreur ou ne vérifient plus rien.", "cert_nom"))
+        if cert["code_chaine"]:
+            resultat["constats"].append(("ÉLEVÉ" if cert["code_chaine"] == "cert_autorite_expiree" else "MOYEN",
+                                         f"Certificat non reconnu : {cert['chaine']}.", cert["code_chaine"]))
         jours, etat = cert["jours_restants"], cert["etat"]
         if etat == "EXPIRÉ":
             resultat["constats"].append(("CRITIQUE", f"Certificat expiré depuis le {date_fr(cert['expiration'])}.", "cert_a_renouveler"))
@@ -542,7 +682,7 @@ def analyser_ssh(hote, port):
     cles = sorted(set(re.findall(r"^\S+\s+(ssh-\S+|ecdsa-\S+)", sortie, re.MULTILINE)))
     resultat["cles_hote"] = cles
     if not cles:
-        resultat["erreur"] = "Serveur SSH injoignable"
+        resultat["erreur"] = joindre(hote, port) or "Le port répond, mais pas en SSH"
         return resultat
     resultat["tailles_cles"] = tailles_cles_ssh(sortie)
 
@@ -654,6 +794,8 @@ def produire_cbom(resultats):
                         {"name": "cryptocarto:algo_cle", "value": cert.get("algo_cle") or ""},
                         {"name": "cryptocarto:taille_cle", "value": cert.get("taille_cle") or ""},
                         {"name": "cryptocarto:algo_signature", "value": cert.get("algo_signature") or ""},
+                        {"name": "cryptocarto:chaine", "value": cert.get("chaine") or ""},
+                        {"name": "cryptocarto:nom_verifie", "value": NOM_VERIFIE[cert.get("nom_ok")]},
                     ],
                 })
         else:
@@ -791,6 +933,9 @@ def ajouter_mises_a_jour(resultats):
 # ----------------------------------------------------------------------
 COULEURS_ETAT = {"EXPIRÉ": "#9b1c1c", "URGENT": "#b4531a", "PAS ENCORE VALIDE": "#b4531a",
                  "À RENOUVELER": "#8a6d12", "VALIDE": "#2f6f4f"}
+
+
+NOM_VERIFIE = {True: "correct", False: "ne correspond pas", None: "non contrôlé (ajouter nom= dans le fichier de cibles)"}
 
 
 def certificats_tries(resultats):
@@ -1203,6 +1348,8 @@ def produire_rapport(resultats, chemin):
             details += [("Version", r.get("version_tls")), ("Suite", r.get("suite")),
                         ("Échange de clés", r.get("groupe")),
                         ("Certificat", cle_certificat(c)[0] if c.get("algo_cle") else "non lu"),
+                        ("Nom du certificat", NOM_VERIFIE[c.get("nom_ok")] if "erreur" not in c else "non lu"),
+                        ("Autorité", c.get("chaine") or "non lue"),
                         ("Signature", c.get("algo_signature")), ("Expiration", f'{date_fr(c.get("expiration"))} ({c.get("etat", "non lu")})'),
                         ("Versions obsolètes", ", ".join(r.get("versions_obsoletes", [])) or "aucune")]
         else:
@@ -1316,16 +1463,35 @@ document.querySelectorAll(".tuile").forEach(function (b) {{
 
 
 # ----------------------------------------------------------------------
+def analyser(cible, places):
+    """Analyse un service. Un imprévu sur un serveur ne doit pas faire perdre les résultats des autres."""
+    commun = {cle: cible[cle] for cle in ("importance", "responsable", "machine", "nom")}
+    try:
+        with places[cible["hote"]]:
+            resultat = (analyser_tls(cible["hote"], cible["port"], cible["nom"]) if cible["type"] == "tls"
+                        else analyser_ssh(cible["hote"], cible["port"]))
+    except Exception as e:
+        resultat = {"type": cible["type"], "hote": cible["hote"], "port": cible["port"], "constats": [],
+                    "erreur": f"Analyse interrompue ({type(e).__name__} : {e})"}
+    return {**resultat, **commun}
+
+
+def analyser_tout(cibles):
+    """Analyse plusieurs services à la fois. Les résultats gardent l'ordre du fichier de cibles."""
+    places = {c["hote"]: threading.Semaphore(PAR_ADRESSE) for c in cibles}
+    with concurrent.futures.ThreadPoolExecutor(SIMULTANES) as equipe:
+        travaux = {equipe.submit(analyser, c, places): c for c in cibles}
+        for fait, travail in enumerate(concurrent.futures.as_completed(travaux), 1):
+            c = travaux[travail]
+            print(f"[{fait}/{len(cibles)}] {c['type'].upper()} {c['hote']}:{c['port']}", flush=True)
+        return [t.result() for t in travaux]
+
+
 def main():
     if len(sys.argv) != 2:
         print("Usage : python3 cryptocarto.py cibles.txt")
         sys.exit(1)
-    resultats = []
-    for cible in lire_cibles(sys.argv[1]):
-        print(f"Analyse {cible['type'].upper()} {cible['hote']}:{cible['port']} ...")
-        analyser = analyser_tls if cible["type"] == "tls" else analyser_ssh
-        resultats.append({**analyser(cible["hote"], cible["port"]),
-                          **{cle: cible[cle] for cle in ("importance", "responsable", "machine")}})
+    resultats = analyser_tout(lire_cibles(sys.argv[1]))
     ajouter_mises_a_jour(resultats)
 
     with open("cbom.json", "w", encoding="utf-8") as f:
